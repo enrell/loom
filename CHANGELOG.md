@@ -28,3 +28,13 @@ First full capture. Establishes the documented surface.
 ### Samples captured
 games-top10, mods-skyrimse-top5, mods-facets-quirk, modfiles-skyui, collections-top5,
 query-fields, mutation-fields — see `snapshots/2026-10-11/samples/`.
+
+### Anonymous-surface probe (`anon-surface.json`, docs/10)
+- 43/67 Query fields fully anonymous; own-data fields walled; role-scoped fields
+  denied even logged-in (wallets, temporal, monthly reports).
+- **Adult content not gated** — `adultContent` filter + `viewAdultContent` work logged-out.
+- Presigned upload URLs (`collectionRevisionUploadUrl`, `requestMediaUploadUrl`) issued anonymously.
+- `createCollection` mutation passes validation+auth anonymously, dies at S3 lookup — potential gap.
+- All other mutations hit permission walls (`not allowed to …`/`must be logged in`).
+- `viewer*` fields return defaults anonymously; real values via session cookie.
+- Error contagion: a permission error in a batched request nulls the entire `data`.

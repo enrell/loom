@@ -113,6 +113,36 @@ describe('other endpoints', () => {
   });
 });
 
+describe('anonymous surface (docs/10-anon-vs-auth.md)', () => {
+  test('adult content is NOT auth-gated in the API', async () => {
+    const r = await gql('{ mods(filter:{gameDomainName:[{value:"skyrimspecialedition"}],adultContent:[{value:true}]},count:1){ totalCount } }');
+    assert.ok(r.json.data.mods.totalCount > 0, 'adult mods now require auth — update docs/10');
+  });
+
+  test('viewer* fields return defaults (not errors) anonymously', async () => {
+    const r = await gql('{ mod(modId:"12604",gameId:"1704"){ viewerTracked viewerDownloaded } }');
+    assert.equal(r.json.data.mod.viewerTracked, false);
+    assert.equal(r.json.data.mod.viewerDownloaded, null);
+  });
+
+  test('own-data fields are walled anonymously', async () => {
+    for (const q of ['{ favouriteGames { id } }', '{ preferences { __typename } }', '{ uploads(start:0,perPage:1,orderDir:"DESC",orderColumn:"x"){ __typename } }']) {
+      const r = await gql(q);
+      assert.ok(r.json.errors?.length || r.json.data == null, `expected auth wall for ${q.slice(0, 40)}`);
+    }
+  });
+
+  test('mutations are walled anonymously', async () => {
+    const r = await gql('mutation { trackMod(modUid:"7318624284988"){ __typename } }');
+    assert.ok(r.json.errors?.length, 'trackMod succeeded anonymously — investigate');
+  });
+
+  test('presigned upload URLs are issued anonymously', async () => {
+    const r = await gql('{ collectionRevisionUploadUrl { url } }');
+    assert.ok(r.json.data.collectionRevisionUploadUrl, 'now requires auth — update docs/10');
+  });
+});
+
 describe('authenticated (NEXUS_API_KEY)', { skip: !process.env.NEXUS_API_KEY && 'no NEXUS_API_KEY' }, () => {
   test('apikey header unlocks viewer state', async () => {
     const r = await gql('{ viewer { userId } }');

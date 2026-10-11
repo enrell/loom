@@ -27,6 +27,7 @@ integração do [Loom](https://github.com/enrell/loom). Três componentes:
 | [07 — Endpoints auxiliares](07-aux-endpoints.md) | REST v3, Invision GraphQL, notifications, events, estáticos |
 | [08 — Referência de enums e inputs](08-types-reference.md) | Enums e input objects reutilizáveis |
 | [09 — POC de referência](09-poc.md) | App de exemplo consumindo a API (`nexus-poc/index.html`) |
+| [10 — Anônimo vs autenticado](10-anon-vs-auth.md) | Surface deslogado campo a campo, auth walls, adulto sem gate, quirk de error contagion |
 
 ## Quickstart (tracking)
 
