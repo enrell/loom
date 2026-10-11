@@ -41,3 +41,7 @@ query-fields, mutation-fields — see `snapshots/2026-10-11/samples/`.
 - **Download requires NO auth** (manual verification, logged-out + cookies cleared):
   `www` gating is Cloudflare bot-detection only — `cf_clearance`, not account cookies.
   Earlier docs claiming "session needed" corrected in 06/10/README.
+- **cf_clearance replay fails from Node** (tested): same cookies + same UA → 403.
+  CF validates TLS fingerprint. Headless options: TLS-imitating client (curl_cffi/
+  tls-client), embedded browser for the www hop, or Premium apikey v1 path.
+- Session cookie name captured: `nexusmods_session` (+ `_refresh`), httpOnly.

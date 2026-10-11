@@ -102,18 +102,37 @@ login, é **passar no Cloudflare do host `www`**:
   `POST /api/files/{fileId}/rescan` (cliente "flamework" com headers
   `Application-Name: Nexus Next`, `Application-Version`).
 
+## Replay de `cf_clearance` em cliente HTTP: **não funciona** (testado)
+
+Teste real (2026-10-11): extraídos `cf_clearance` + `__cf_bm` + `__cflb` de uma
+sessão browser válida e replicados de Node `fetch` com **o mesmo User-Agent** →
+ainda **403 challenge**. Cloudflare valida fingerprint TLS (JA3/JA4) além do
+cookie — Node tem fingerprint diferente de Chrome. Consequências:
+
+- Cookie replay só funciona de um cliente que **imita o TLS do Chrome** —
+  ex.: `curl_cffi` (Python), `tls-client`/bogdanfinn (Go). Node puro falha.
+- Alternativa: mini-browser embutido (Playwright/FlareSolverr-like) só para o
+  salto `www` — resolve challenge e entrega o redirect/URL.
+- Alternativa limpa: **apikey + Premium** → v1 `download_link.json` no host
+  `api` (sem CF gate) → totalmente headless.
+
+Cookies vistos no browser: `cf_clearance`, `__cf_bm`, `__cflb` (Cloudflare),
+`nexusmods_session`, `nexusmods_session_refresh` (sessão httpOnly — nome real
+capturado), resto tracking.
+
 ## Para um mod manager local
 
-1. Liste arquivos via `modFiles()` → pegue `uid`. (anônimo)
+1. Liste arquivos via `modFiles()` → pegue `uid`. (anônimo, `api` host)
 2. O único passo que precisa de "browser": resolver o `download-url` —
-   `GET /api/files/{uid}/download` num contexto que passe no Cloudflare
-   (browser headful, cookie `cf_clearance` válido, ou cliente com solver).
-   Depois disso os bytes vêm de uma URL CDN assinada que **provavelmente é
-   baixável de qualquer HTTP client** (host CDN ≠ www — verificar host real
+   `GET /api/files/{uid}/download` exige contexto que passe CF **com fingerprint
+   TLS de Chrome** (browser embutido ou cliente TLS-imitating; cookie sozinho
+   não basta — ver seção acima).
+3. Depois disso os bytes vêm de URL CDN assinada que **provavelmente é
+   baixável de qualquer HTTP client** (host CDN ≠ www — confirmar o host real
    numa sessão onde `download-url` resolve).
-3. Alternativa manager: `GET /api/files/{uid}/download?nmm=1` → fluxo `nxm://`
+4. Alternativa manager: `GET /api/files/{uid}/download?nmm=1` → fluxo `nxm://`
    (implemente um handler como Vortex/MO2).
-4. Alternativa premium+apikey: v1 `download_link.json` → CDN direto com `Range`
-   para resume, como o worker faz.
-5. `viewerDownloaded` só é marcado para usuários logados — anônimo baixa sem
+5. Alternativa premium+apikey: v1 `download_link.json` → CDN direto com `Range`
+   para resume, como o worker faz — **único caminho 100% headless**.
+6. `viewerDownloaded` só é marcado para usuários logados — anônimo baixa sem
    registro (e sem velocidade premium).

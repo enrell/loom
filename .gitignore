@@ -1,3 +1,7 @@
 node_modules/
 .env
 *.log
+
+# live browser cookies/clearance (never commit)
+cf.json
+*-cookies.json

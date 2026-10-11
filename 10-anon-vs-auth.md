@@ -113,4 +113,4 @@ requests when mixing with public data.
 | Endorse/track/download-state of the user | Yes (apikey or cookie) |
 | User's collections/profile/preferences | Yes |
 | Any mutation | Yes (except the createCollection gap above — untested end-to-end) |
-| Actual file download (`www/api/files/*/download`) | **No** — verified manual download fully logged-out + cookies cleared. The only requirement is passing Cloudflare on host `www` (bot detection, not login). Premium only changes speed/countdown. |
+| Actual file download (`www/api/files/*/download`) | **No** — verified manual download fully logged-out + cookies cleared. The only requirement is passing Cloudflare on `www`: bot detection via **TLS fingerprint** — replaying `cf_clearance`+UA from Node still gives 403. Needs Chrome-fingerprint client or embedded browser. Premium+apikey (v1 `download_link.json`) is the only fully-headless path. |
