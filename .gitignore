@@ -5,3 +5,7 @@ node_modules/
 # live browser cookies/clearance (never commit)
 cf.json
 *-cookies.json
+
+# rust probe secrets/target
+cf.env
+**/target/

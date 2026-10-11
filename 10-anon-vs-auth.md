@@ -113,4 +113,4 @@ requests when mixing with public data.
 | Endorse/track/download-state of the user | Yes (apikey or cookie) |
 | User's collections/profile/preferences | Yes |
 | Any mutation | Yes (except the createCollection gap above — untested end-to-end) |
-| Actual file download (`www/api/files/*/download`) | **No** — verified manual download fully logged-out + cookies cleared. The only requirement is passing Cloudflare on `www`: bot detection via **TLS fingerprint** — replaying `cf_clearance`+UA from Node still gives 403. Needs Chrome-fingerprint client or embedded browser. Premium+apikey (v1 `download_link.json`) is the only fully-headless path. |
+| Actual file download (`www/api/files/*/download`) | **No** — verified manual download fully logged-out + cookies cleared. CF gate on `www` = TLS fingerprint — `wreq Emulation::Chrome146` + replayed cookies passes (Node fails). **Headless pipeline proven**: `nexusmods_session` + wreq → `?nmm=1` → nxm key → v1 `download_link` → CDN bytes without auth (see docs/06). |

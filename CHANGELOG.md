@@ -42,6 +42,12 @@ query-fields, mutation-fields — see `snapshots/2026-10-11/samples/`.
   `www` gating is Cloudflare bot-detection only — `cf_clearance`, not account cookies.
   Earlier docs claiming "session needed" corrected in 06/10/README.
 - **cf_clearance replay fails from Node** (tested): same cookies + same UA → 403.
-  CF validates TLS fingerprint. Headless options: TLS-imitating client (curl_cffi/
-  tls-client), embedded browser for the www hop, or Premium apikey v1 path.
-- Session cookie name captured: `nexusmods_session` (+ `_refresh`), httpOnly.
+  CF validates TLS fingerprint.
+- **cf_clearance replay WORKS via `wreq` + `Emulation::Chrome146`** (verified):
+  `www` → 200/302. Tooling: `tools/wreq-probe/` (Rust, boring TLS).
+- **Full headless download pipeline PROVEN end-to-end**: GraphQL uid → wreq
+  `?nmm=1` → server-rendered `nxm://` URL with signed `key`+`expires`+`user_id`
+  → v1 `download_link?key&expires` + `nexusmods_session` cookie → signed CDN
+  URIs → plain `GET` downloads bytes (HEAD 200). See docs/06.
+- Session cookie name captured: `nexusmods_session` (+ `_refresh`), httpOnly —
+  accepted as auth on `api.nexusmods.com` v1 (no apikey needed).

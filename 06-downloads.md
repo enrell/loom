@@ -73,6 +73,7 @@ Atributos observados:
 | Manual (browser) | `/api/files/{uid}/download` | 302 → página com `<mod-file-download>` → countdown → worker baixa do CDN |
 | Vortex/NMM | `/api/files/{uid}/download?nmm=1` | resposta dispara `nxm://` (protocolo registrado pelo manager) |
 | Premium + apikey | `GET /v1/games/{game}/mods/{modId}/files/{fileId}/download_link.json` | JSON com URLs CDN assinadas (API pública v1; **requer Premium**) |
+| **nxm key (verificado)** | `?nmm=1` + sessão → HTML com `nxm://{domain}/mods/{modId}/files/{fileId}?key={K}&expires={E}&user_id={U}` | trocar na v1 abaixo |
 | Coleções | `CollectionRevision.downloadLink` (GraphQL) | link direto da revisão |
 
 ## Autenticação: **não é necessária**
@@ -102,37 +103,58 @@ login, é **passar no Cloudflare do host `www`**:
   `POST /api/files/{fileId}/rescan` (cliente "flamework" com headers
   `Application-Name: Nexus Next`, `Application-Version`).
 
-## Replay de `cf_clearance` em cliente HTTP: **não funciona** (testado)
+## Replay de `cf_clearance` em cliente HTTP
 
-Teste real (2026-10-11): extraídos `cf_clearance` + `__cf_bm` + `__cflb` de uma
-sessão browser válida e replicados de Node `fetch` com **o mesmo User-Agent** →
-ainda **403 challenge**. Cloudflare valida fingerprint TLS (JA3/JA4) além do
-cookie — Node tem fingerprint diferente de Chrome. Consequências:
+**Node `fetch` puro: falha (403)** — CF valida fingerprint TLS (JA3/JA4); Node ≠ Chrome.
 
-- Cookie replay só funciona de um cliente que **imita o TLS do Chrome** —
-  ex.: `curl_cffi` (Python), `tls-client`/bogdanfinn (Go). Node puro falha.
-- Alternativa: mini-browser embutido (Playwright/FlareSolverr-like) só para o
-  salto `www` — resolve challenge e entrega o redirect/URL.
-- Alternativa limpa: **apikey + Premium** → v1 `download_link.json` no host
-  `api` (sem CF gate) → totalmente headless.
+**`wreq` (Rust) com `Emulation::Chrome146`: funciona (verificado 2026-10-11)** —
+mesmos cookies + UA, fingerprint TLS idêntico ao Chrome → `www` responde 200/302
+em vez de 403. Deps: `wreq 6.0.0-rc.31` + `wreq-util 3.0.0-rc.14`
+(`tools/wreq-probe/`). Equivale em outras linguagens: `curl_cffi` (Python),
+`tls-client` (Go). Cookies necessários: `cf_clearance` (+`__cf_bm`/`__cflb`),
+UA idêntico ao do browser que gerou o clearance.
 
-Cookies vistos no browser: `cf_clearance`, `__cf_bm`, `__cflb` (Cloudflare),
+Cookies de domínio vistos: `cf_clearance`, `__cf_bm`, `__cflb` (Cloudflare),
 `nexusmods_session`, `nexusmods_session_refresh` (sessão httpOnly — nome real
 capturado), resto tracking.
 
+## Pipeline headless COMPLETO — verificado end-to-end (2026-10-11)
+
+Requer **uma** credencial: `nexusmods_session` (login uma vez num browser; vale
+enquanto a sessão durar). Todo o resto é programável:
+
+```
+1. api.nexusmods.com/v2/graphql                      [anônimo, qualquer client]
+   modFiles(modId, gameId) → file uid
+2. GET www.nexusmods.com/api/files/{uid}/download?nmm=1     [wreq Chrome-TLS + session + cf cookies]
+   → 302 → GET {location} (mod page server-rendered)
+   → parse do HTML: <mod-file-download download-url="nxm://{domain}/mods/{modId}/files/{fileId}?key={K}&expires={E}&user_id={U}">
+3. GET api.nexusmods.com/v1/games/{domain}/mods/{modId}/files/{fileId}/download_link?key={K}&expires={E}
+   Cookie: nexusmods_session={session}               [funciona sem apikey!]
+   → 200 [{ "name": "Nexus CDN", "URI": "https://supporter-files.nexus-cdn.com/.../file.zip?expires=...&md5=...&user_id=..." }]
+4. GET {CDN URI}                                     [zero auth, zero cookies — Node HEAD deu 200 + content-length]
+   → bytes; usar Range p/ resume como o worker faz
+```
+
+Prova real: SkyUI `12604`/`749043` → URI `supporter-files.nexus-cdn.com/1704/12604/SkyUI-12604-6-11-1778020881.zip` → HEAD 200, 2.69 MB.
+
+**Observações:**
+- Sem `nexusmods_session`, o `?nmm=1` renderiza `download-url=""` — a key assinada
+  exige sessão (o `user_id` é embutido na nxm://).
+- O fluxo **manual** (sem `nmm=1`) devolveu `#ERROR-download-location-not-found`
+  até com sessão — mas o download anônimo manual funciona em browser real; o
+  gerador de location tem heurística própria. O caminho nxm+session é o que fecha.
+- `download_link` respondeu a `supporter-files.nexus-cdn.com` (CDN de supporters)
+  mesmo para conta free — o nome do CDN pode variar; trate o array inteiro.
+
 ## Para um mod manager local
 
-1. Liste arquivos via `modFiles()` → pegue `uid`. (anônimo, `api` host)
-2. O único passo que precisa de "browser": resolver o `download-url` —
-   `GET /api/files/{uid}/download` exige contexto que passe CF **com fingerprint
-   TLS de Chrome** (browser embutido ou cliente TLS-imitating; cookie sozinho
-   não basta — ver seção acima).
-3. Depois disso os bytes vêm de URL CDN assinada que **provavelmente é
-   baixável de qualquer HTTP client** (host CDN ≠ www — confirmar o host real
-   numa sessão onde `download-url` resolve).
-4. Alternativa manager: `GET /api/files/{uid}/download?nmm=1` → fluxo `nxm://`
-   (implemente um handler como Vortex/MO2).
-5. Alternativa premium+apikey: v1 `download_link.json` → CDN direto com `Range`
-   para resume, como o worker faz — **único caminho 100% headless**.
-6. `viewerDownloaded` só é marcado para usuários logados — anônimo baixa sem
-   registro (e sem velocidade premium).
+1. `modFiles()` → `uid`. (anônimo, `api` host)
+2. **Pipeline headless (verificado):** passos 2–4 da seção acima —
+   wreq Chrome-TLS pro hop `www` + nxm key → v1 `download_link` → CDN sem auth.
+   Precisa: `nexusmods_session` + `cf_clearance`+`__cf_bm`+`__cflb`+UA do browser.
+3. Alternativa premium+apikey: v1 `download_link.json` direto — headless sem wreq.
+4. Alternativa anônima: fluxo manual em browser real (funciona, mas
+   `download-url` server-side recusou resolver pra clientes automatizados —
+   `#ERROR-download-location-not-found`; heurística não mapeada).
+5. `viewerDownloaded` só é marcado para usuários logados.
