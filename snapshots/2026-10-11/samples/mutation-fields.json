@@ -1,0 +1,239 @@
+{
+  "data": {
+    "__type": {
+      "fields": [
+        {
+          "name": "abstainFromModEndorsement"
+        },
+        {
+          "name": "acceptModerationFix"
+        },
+        {
+          "name": "addBadgeToCollection"
+        },
+        {
+          "name": "addFavouriteGame"
+        },
+        {
+          "name": "blockModsFromEarningDp"
+        },
+        {
+          "name": "blockTag"
+        },
+        {
+          "name": "clearCommentModerationStatus"
+        },
+        {
+          "name": "clearCommentThreadModerationStatus"
+        },
+        {
+          "name": "closeCollectionBugReport"
+        },
+        {
+          "name": "createApiKey"
+        },
+        {
+          "name": "createChangelog"
+        },
+        {
+          "name": "createCollection"
+        },
+        {
+          "name": "createComment"
+        },
+        {
+          "name": "createCsamDeletionRequest"
+        },
+        {
+          "name": "createMessage"
+        },
+        {
+          "name": "createModEndorsement"
+        },
+        {
+          "name": "createNoteAboutUser"
+        },
+        {
+          "name": "createOrUpdateRevision"
+        },
+        {
+          "name": "createTag"
+        },
+        {
+          "name": "deleteApiKey"
+        },
+        {
+          "name": "deletePersonalApiKey"
+        },
+        {
+          "name": "discardCollection"
+        },
+        {
+          "name": "discardComment"
+        },
+        {
+          "name": "discardRevision"
+        },
+        {
+          "name": "discardTag"
+        },
+        {
+          "name": "editCollection"
+        },
+        {
+          "name": "giveKudos"
+        },
+        {
+          "name": "hideComment"
+        },
+        {
+          "name": "ignoreUser"
+        },
+        {
+          "name": "issueWarningToUser"
+        },
+        {
+          "name": "likeComment"
+        },
+        {
+          "name": "listCollection"
+        },
+        {
+          "name": "lockComment"
+        },
+        {
+          "name": "lockCommentThread"
+        },
+        {
+          "name": "pinComment"
+        },
+        {
+          "name": "publishRevision"
+        },
+        {
+          "name": "rejectModerationFix"
+        },
+        {
+          "name": "removeBadgeFromCollection"
+        },
+        {
+          "name": "removeCommentLike"
+        },
+        {
+          "name": "removeFavouriteGame"
+        },
+        {
+          "name": "removeKudos"
+        },
+        {
+          "name": "reorderItem"
+        },
+        {
+          "name": "reorderPinnedComments"
+        },
+        {
+          "name": "replayTemporalArchiveHistory"
+        },
+        {
+          "name": "replayTemporalWorkflow"
+        },
+        {
+          "name": "rescanVirusTotal"
+        },
+        {
+          "name": "restartUploadProcessing"
+        },
+        {
+          "name": "restoreComment"
+        },
+        {
+          "name": "retractRevision"
+        },
+        {
+          "name": "startTemporalArchiveSearch"
+        },
+        {
+          "name": "submitModerationFix"
+        },
+        {
+          "name": "trackAppMetric"
+        },
+        {
+          "name": "trackMod"
+        },
+        {
+          "name": "trackUser"
+        },
+        {
+          "name": "unblockAuthor"
+        },
+        {
+          "name": "unblockModsFromEarningDp"
+        },
+        {
+          "name": "unblockTag"
+        },
+        {
+          "name": "unignoreUser"
+        },
+        {
+          "name": "unlistCollection"
+        },
+        {
+          "name": "unpinComment"
+        },
+        {
+          "name": "untrackMod"
+        },
+        {
+          "name": "untrackUser"
+        },
+        {
+          "name": "updateAboutMe"
+        },
+        {
+          "name": "updateChangelog"
+        },
+        {
+          "name": "updateComment"
+        },
+        {
+          "name": "updateCountry"
+        },
+        {
+          "name": "updateCsamDeletionRequest"
+        },
+        {
+          "name": "updateGame"
+        },
+        {
+          "name": "updateModDirectDownloadEnabled"
+        },
+        {
+          "name": "updateModerationWarning"
+        },
+        {
+          "name": "updatePreferences"
+        },
+        {
+          "name": "updateRevision"
+        },
+        {
+          "name": "updateTag"
+        },
+        {
+          "name": "updateUserDonationPreferences"
+        },
+        {
+          "name": "uploadAttachment"
+        },
+        {
+          "name": "uploadGameArtworkV2"
+        },
+        {
+          "name": "writeFullPageNotificationToUser"
+        }
+      ]
+    }
+  }
+}

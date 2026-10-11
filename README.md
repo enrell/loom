@@ -1,14 +1,20 @@
-# NexusMods Frontend API — Reverse Engineering Wiki
+# NexusMods Frontend API — Reverse Engineering + API Tracking
 
-Documentação produzida por análise dinâmica do frontend do NexusMods (out/2026):
-introspection da GraphQL, interceptação de rede, inspeção de web components
-(`<mod-download-modal>`, `<mod-file-download>`) e testes de autenticação.
+Projeto de estudo e monitoramento da API interna de frontend do NexusMods — a base de
+integração do [Loom](https://github.com/enrell/loom). Três componentes:
+
+- **wiki (`*.md` na raiz)** — documentação RE produzida por análise dinâmica (out/2026):
+  introspection, interceptação de rede, web components, testes de auth.
+- **`snapshots/`** — capturas versionadas do schema e do comportamento dos endpoints
+  (ver [VERSIONING.md](VERSIONING.md)). Identificador de versão: `nxfe@YYYY-MM-DD`.
+- **`test/`** — suite de contrato (`npm test`) que falha quando o comportamento observado muda.
+  Histórico por versão em [CHANGELOG.md](CHANGELOG.md).
 
 > **Escopo**: API interna consumida pelo frontend (v2 GraphQL, endpoints auxiliares
 > REST, fluxo de download). Não é a API pública documentada (v1 REST), embora ela
 > também seja referenciada onde se sobrepõe.
 
-## Índice
+## Índice da wiki
 
 | Doc | Conteúdo |
 |---|---|
@@ -21,6 +27,17 @@ introspection da GraphQL, interceptação de rede, inspeção de web components
 | [07 — Endpoints auxiliares](07-aux-endpoints.md) | REST v3, Invision GraphQL, notifications, events, estáticos |
 | [08 — Referência de enums e inputs](08-types-reference.md) | Enums e input objects reutilizáveis |
 | [09 — POC de referência](09-poc.md) | App de exemplo consumindo a API (`nexus-poc/index.html`) |
+
+## Quickstart (tracking)
+
+```powershell
+npm test                          # contract suite — sem auth, precisa de rede
+node tools/snapshot.mjs           # captura nova versão → snapshots/<hoje>/
+node tools/diff.mjs snapshots/<old> snapshots/<new>
+NEXUS_API_KEY=... npm test        # inclui testes autenticados (opcional)
+```
+
+Última versão capturada: **`nxfe@2026-10-11`** (baseline, 354 tipos).
 
 ## TL;DR
 

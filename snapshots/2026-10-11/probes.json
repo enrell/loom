@@ -1,0 +1,36 @@
+{
+  "v2/graphql": {
+    "status": 200,
+    "json": {
+      "data": {
+        "__typename": "Query"
+      }
+    },
+    "text": "{\"data\":{\"__typename\":\"Query\"}}",
+    "ok": true
+  },
+  "next/api/graphql": {
+    "status": 403,
+    "json": null,
+    "text": "<!DOCTYPE html><html lang=\"en-US\"><head><title>Just a moment...</title><meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\"><meta http-equiv=\"X-UA-Compatible\" content=\"IE=Edge\"><meta name=\"robots\" content=\"noindex,nofollow\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"content-security-policy\" content=\"default-src &#39;none&#39;; script-src &#39;nonce-0T5LyAdAjPYYdUSgRYWm0I&#39; &#39;unsafe-eval&#39; https://challenges.cloudflare.com; script-src-attr &#39;none&#39;; style-src &#39;unsafe-inline&#39;; img-src &#39;self&#39; https://challenges.cloudflare.com; connect-src &#39;self&#39; https://challenges.cloudflare.com; frame-src &#39;self&#39; https://challenges.cloudflare.com blob:; child-src &#39;self&#39; https://challenges.cloudflare.com blob:; worker-src blob:; form-action http: https:; base-uri &#39;self&#39;\"><style>*{box-sizing:border-box;margin:0;padding:0}html{line-height:1.15;-webkit-text-size-adjust:100%;color:#313131;font-family:system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,\"Helvetica Neue\",Arial,\"Noto Sans\",sans-serif,\"Apple Color Emoji\",\"Segoe UI Emoji\",\"Segoe UI Symbol\",\"Noto Color Emoji\"}body{display:flex;flex-direction:column;height:100vh;min-height:100vh}.main-content{margin:8rem auto;padding-left:1.5rem;max-width:60rem}@media (width <= 720px){.main-content{margin-top:4rem}}#challenge-error-text{background-image:url(\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzMiIgaGVpZ2h0PSIzMiIgZmlsbD0ibm9uZSI+PHBhdGggZmlsbD0iI0IyMEYwMyIgZD0iTTE2IDNhMTMgMTMgMCAxIDAgMTMgMTNBMTMuMDE1IDEzLjAxNSAwIDAgMCAxNiAzbTAgMjRhMTEgMTEgMCAxIDEgMTEtMTEgMTEuMDEgMTEuMDEgMCAwIDEtMTEgMTEiLz48cGF0aCBmaWxsPSIjQjIwRjAzIiBkPSJNMTcuMDM4IDE4LjYxNUgxNC44N0wxNC41NjMgOS41aDIuNzgzem0tMS4wODQgMS40MjdxLjY2IDAgMS4wNTcuMzg4LjQwNy4zODkuNDA3Ljk5NCAwIC41OTYtLjQwNy45ODQtLjM5Ny4zOS0xLjA1Ny4zODktLjY1IDAtMS4wNTYtLjM4OS0uMzk4LS4zODktLjM5OC0uOTg0IDAtLjU5Ny4zOTgtLjk4NS40MDYtLjM5NyAxLjA1Ni0uMzk3Ii8+PC9zdmc+\");background-repeat:no-repeat;background-size:contain;padding-left:34px}</style><meta http-equiv=\"refresh\" content=\"360\"></head><body><div class=\"main-wrapper\" role=\"main\"><div class=\"main-content\"><noscript><div class=\"h2\"><span id=\"challenge-error-text\">Enable JavaScript and cookies to continue</span></div></noscript></div></div><script nonce=\"0T5LyAdAjPYYdUSgRYWm0I\">(function(){window._cf_chl_opt = {cFPWv: 'g',cH: '3CBvK4PsH2OkEqbPg6R9KJ_8Nvk47VAaya_KXbW5vOA-1791737888-1.2.1.1-6LYwrZsoI3Bz9EY42JhKs.68dUCVMY_GStiFS7MMEC2g.wM1rnUNEY.TT9WO9nIL',cITimeS: '1791737888',cN: '0T5LyAdAjPYYdUSgRYWm0I',cRay: 'a48f686a2f82f637',cTplB: '0',cTplC:0,cTplO:0,cTplV:5,cType: 'managed',cUPMDTk:\"/api/graphql?__cf_chl_tk=fiq1nOvy4vG2VUel70YV.BgDcEUk3fssptVgmAAyxPE-1791737888-1.0.1.1-1PIvD5YHUggYiEdgm1.p0l1EWjTOsnbDINrBVUIytZw\",cvId: '3',cZone: 'next.nexusmods.com',fa:\"/api/graphql?__cf_chl_f_tk=fiq1nOvy4vG2VUel70YV.BgDcEUk3fssptVgmAAyxPE-1791737888-1.0.1.1-1PIvD5YHUggYiEdgm1.p0l1EWjTOsnbDINrBVUIytZw\",md: 'i_bz9HMcf5_6kmNlsp644JhGW7TvhP9hZKRT2oC2xhU-1791737888-1.2.1.1-WyCxe2BvK7A.D3uIJk1YG6P6SVtDHq1x8XWPG5rUJUaGOmxH1JnkT1TyDqAcV7FQDcKKDL2alumNrPCgAc810wwtHckT5gejaPjk90kFMLhQ8GCAboPKLCSd2.18pBq2i.vnoo1DMJjsuqX_xMw8brGBxSSzyqGkhuW8HXyS7mXFkqu2N7X0Z5QRk30B3cebUs3_xJNFIJs56ovzsrTB57MA9CgsGGR_AwrR0R9Mg7ovhRjUWaqMYKucG.zW3YUDokhYGzB77UZ_y_EiXXFdCG6jdEI09Y9_eZd9uNMjp1hjRfZZLTLU84SN0W3h2NBR4Y..IptCx6EChHB3bitHhBjp5jLs7_JSy5uAdowe7mOzGAQVzKgv77xVsuwgzai47PbDIN_PdzbEGaKDtFfw0APOfDQm5ncSJ2diRLwnvB4A8tniA9695ocMGHwVQJ0Me_BPqhFakVS7pOqakZG9QB.lVUQ2UpHvtZFCl2SF5.7_zD5Te1u9_FVk.gzRv21IwsF7JUrL7oKdlY3x9i_16L.iRFLYOR4P.qRL05LqkwXJlxh0GxZXQAeKL8L1_nOhBdxW6O0LbXF1sMYiO.F3Sv7IBOtmeTYANHCiQFgR8qFlHaZqakwk2meNIknFpUltBsztD9xAZdVrP2.2VO8A.URKLRxdmmdKKmQHNlCSnEflHz.2hQku1RizDMMgqGToD2D9ZwSbhzJC8Q0CWldHEi8AC.iU5Xiwmc2uQ.xdC6S8lB7blkX6hB.MIi8H0zmtZuU4A4ldGBn02WTGl6Y61MsOd5Ercdj8bQbOjPs2N3QGU6pCv4mL3Kw2oDltKdNRwMPScj_VpQfKzMAF_3G0itohVOtnpp983f8j2dhrfoPLWqqKTAASykPIpkHLQfKc4CdvO7dta_oXj1nGI5r6e7gh2EWzQ2wWAD978bZ.AMB77JEqxSXYHqGsqVa_0VlmVKHiy8ZNS3hYDeY0dgD7pEqwFc8ldXlDpqz13K6FnQMGuhmnv5QrIPJuvmYz8hURmElO5U.MwbjLqcBGtatve4vm4ZUXXETS7nkwZISUd5U',mdrd: 'QniZm8WfBi1iAnsHGbbVHjJVtbOfHxsMqRAsawU77Ew-1791737888-1.2.1.1-3yJWibfLPFGGCSXz_bSXj7HBE9TIpBDFntBxrAKJ4fTPeT0j_cFhGFKBeufrIjc45n8LoI6GG1Kt2RHVzH.80no8e6vZdEArdh.h5CPm3LRVha4qCK9pMpmjDPXPACMSQEKD7hR4U5dfYML2ifACIUozLADvJOhQj_2P0Rk.1lZLJErE8d1RKmF5cpJwI99CzR0DeFhfv3GgdAEKtqvXMUkD.fxg.z9KslzhqbBixrVbF0tfmI9BopUgNKssuppYJqZQIMuFNy84GqIOk6H4YMx4vUj_X3E_BbKZiZs0IruEPPT0hayu8C6rav1RKKi5Q1RrfagfsnGxVfsvKPnmWzxsFEOXPjDewkZhMhfthjvsqqxHVeXREH9l11wkKIcXJUmzdHGRhj8c.xx8KcbtAg',};var a = document.createElement('script');a.nonce = '0T5LyAdAjPYYdUSgRYWm0I';a.src = '/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1?ray=a48f686a2f82f637';window._cf_chl_opt.cOgUHash = location.hash === '' && location.href.indexOf('#') !== -1 ? '#' : location.hash;window._cf_chl_opt.cOgUQuery = location.search === '' && location.href.slice(0, location.href.length - window._cf_chl_opt.cOgUHash.length).indexOf('?') !== -1 ? '?' : location.search;if (window.history && window.history.replaceState) {var ogU = location.pathname + window._cf_chl_opt.cOgUQuery + window._cf_chl_opt.cOgUHash;history.replaceState(null, null,\"/api/graphql?__cf_chl_rt_tk=fiq1nOvy4vG2VUel70YV.BgDcEUk3fssptVgmAAyxPE-1791737888-1.0.1.1-1PIvD5YHUggYiEdgm1.p0l1EWjTOsnbDINrBVUIytZw\"+ window._cf_chl_opt.cOgUHash);a.onload = function() {history.replaceState(null, null, ogU);}}document.getElementsByTagName('head')[0].appendChild(a);}());</script></body></html>",
+    "ok": true
+  },
+  "invision graphql (introspection blocked?)": {
+    "status": 200,
+    "introspectionDisabled": true,
+    "ok": true
+  },
+  "v3 favourite-games (unauth → expect 401)": {
+    "status": 401,
+    "ok": true
+  },
+  "www /api/files/{uid}/download (expect 3xx redirect)": {
+    "status": 403,
+    "location": null,
+    "ok": true
+  },
+  "www mod page (CF check)": {
+    "status": 403,
+    "ok": true
+  }
+}

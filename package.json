@@ -1,0 +1,15 @@
+{
+  "name": "nexusmods-frontend-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Study and track the NexusMods frontend API: schema snapshots, endpoint probes, contract tests. Feeds Loom.",
+  "type": "module",
+  "scripts": {
+    "snapshot": "node tools/snapshot.mjs",
+    "diff": "node tools/diff.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
