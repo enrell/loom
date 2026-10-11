@@ -112,10 +112,12 @@ network tools if the MCP exposes them in your session.
 
 ### Browser-only endpoints (the CF-gated ones)
 
-From inside the page, `fetch('/api/files/{uid}/download')` carries the session cookie
-and passes Cloudflare — do RE there, not from Node. The session cookie is **httpOnly**:
-invisible to `document.cookie`, but applied automatically to same-origin requests —
-use `credentials: 'include'` for cross-origin fetches from the page context.
+From inside the page, `fetch('/api/files/{uid}/download')` passes Cloudflare —
+do RE there, not from Node (403 challenge). **Downloads need no login** — if
+logged in, the httpOnly session cookie rides along automatically, but anonymous
+works too. The session cookie is **httpOnly**: invisible to `document.cookie`,
+but applied automatically to same-origin requests — use `credentials: 'include'`
+for cross-origin fetches from the page context.
 
 ### Auth for RE
 

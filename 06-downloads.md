@@ -75,24 +75,45 @@ Atributos observados:
 | Premium + apikey | `GET /v1/games/{game}/mods/{modId}/files/{fileId}/download_link.json` | JSON com URLs CDN assinadas (API pública v1; **requer Premium**) |
 | Coleções | `CollectionRevision.downloadLink` (GraphQL) | link direto da revisão |
 
+## Autenticação: **não é necessária**
+
+Correção de entendimento (teste manual 2026-10-11, conta deslogada + cookies
+limpos): **o download manual funciona 100% anônimo**. O que o fluxo exige não é
+login, é **passar no Cloudflare do host `www`**:
+
+- O site não checa conta para downloads manuais — usuário free **e anônimo**
+  baixam (diferença: `download-speed` + `timeout-seconds` no countdown).
+- O 403 que clientes não-browser (Node `fetch`) recebem é **bot-detection
+  Cloudflare**, não auth wall. Um browser real resolve o challenge
+  transparentemente e recebe `cf_clearance` — nenhum cookie de conta entra
+  em jogo.
+- Cookies de sessão **só afetam**: velocidade (`download-speed: standard|premium`),
+  o countdown (`timeout-seconds`), e o tracking `viewerDownloaded`.
+
 ## Observações de RE
 
 - Navegar para `/api/files/{uid}/download` **sem a flag correta** pode cair no
   challenge Cloudflare ("Um momento…") em clientes detectados como bot.
-- Na nossa sessão, `download-url` veio `#ERROR-download-location-not-found` —
-  indica que a resolução da URL CDN é feita server-side por request e falhou
-  (provável gating adicional, possivelmente premium/cf_clearance).
-- Ainda assim o fluxo manual funciona para usuário free logado em browser normal
-  (a página resolve o `download-url` no server render).
+- Na nossa sessão automatizada, `download-url` veio `#ERROR-download-location-not-found` —
+  a resolução da URL CDN é server-side por request e falhou (sinal anti-bot
+  residual; em browser normal resolve).
+- O fluxo manual funciona **também deslogado** em browser normal.
 - Endpoints auxiliares vistos no bundle: `POST /api/files/{fileId}/mark-as-malware`,
   `POST /api/files/{fileId}/rescan` (cliente "flamework" com headers
   `Application-Name: Nexus Next`, `Application-Version`).
 
 ## Para um mod manager local
 
-1. Liste arquivos via `modFiles()` → pegue `uid`.
-2. Opção A (sessão): GET `/api/files/{uid}/download?nmm=1` com cookie — segue o
-   fluxo `nxm://` (implemente um handler como Vortex).
-3. Opção B (premium): `apikey` header → v1 `download_link.json` → baixe o CDN
-   direto (com `Range` para resume, como o worker faz).
-4. Marque progresso no `viewerDownloaded` — o próprio site registra o download.
+1. Liste arquivos via `modFiles()` → pegue `uid`. (anônimo)
+2. O único passo que precisa de "browser": resolver o `download-url` —
+   `GET /api/files/{uid}/download` num contexto que passe no Cloudflare
+   (browser headful, cookie `cf_clearance` válido, ou cliente com solver).
+   Depois disso os bytes vêm de uma URL CDN assinada que **provavelmente é
+   baixável de qualquer HTTP client** (host CDN ≠ www — verificar host real
+   numa sessão onde `download-url` resolve).
+3. Alternativa manager: `GET /api/files/{uid}/download?nmm=1` → fluxo `nxm://`
+   (implemente um handler como Vortex/MO2).
+4. Alternativa premium+apikey: v1 `download_link.json` → CDN direto com `Range`
+   para resume, como o worker faz.
+5. `viewerDownloaded` só é marcado para usuários logados — anônimo baixa sem
+   registro (e sem velocidade premium).

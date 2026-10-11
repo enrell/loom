@@ -47,4 +47,4 @@ NEXUS_API_KEY=... npm test        # inclui testes autenticados (opcional)
 - **Autenticado**: header `apikey: <personal api key>` (mesma key da API v1) **ou** cookie de sessão httpOnly com `credentials: 'include'` no browser.
 - CORS aberto em `api.nexusmods.com` — chamável de `http://localhost` direto.
 - Introspection **habilitada** em `v2/graphql` e `next.nexusmods.com/api/graphql`.
-- Download não é GraphQL: `GET /api/files/{fileUid}/download` → 302 → `<mod-file-download>` resolve URL CDN assinada → download chunked via Worker (`/workers/download-worker.js`).
+- Download não é GraphQL: `GET /api/files/{fileUid}/download` → 302 → `<mod-file-download>` resolve URL CDN assinada → download chunked via Worker (`/workers/download-worker.js`). **Funciona deslogado** — o único gate é o Cloudflare do host `www` (bot detection), não login.

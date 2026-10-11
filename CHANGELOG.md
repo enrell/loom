@@ -38,3 +38,6 @@ query-fields, mutation-fields — see `snapshots/2026-10-11/samples/`.
 - All other mutations hit permission walls (`not allowed to …`/`must be logged in`).
 - `viewer*` fields return defaults anonymously; real values via session cookie.
 - Error contagion: a permission error in a batched request nulls the entire `data`.
+- **Download requires NO auth** (manual verification, logged-out + cookies cleared):
+  `www` gating is Cloudflare bot-detection only — `cf_clearance`, not account cookies.
+  Earlier docs claiming "session needed" corrected in 06/10/README.
