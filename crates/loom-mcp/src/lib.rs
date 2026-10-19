@@ -22,7 +22,8 @@ Game support comes from plugins: if a game is missing, search the marketplace (l
 Mods are ordered: index 0 has the highest priority and wins file conflicts. \
 For games with a plugin load order, masters must load before the plugins that need them. \
 To fix a setup, call loom_doctor, apply the suggested fixes, and call loom_doctor again until it reports no errors. \
-Tools (translators, editors) run inside the game's virtual view and write into a 'Generated - <tool>' mod.";
+Tools (translators, editors) run inside the game's virtual view and write into a 'Generated - <tool>' mod. \
+To download from Nexus Mods: loom_nexus_status, then loom_nexus_search (game id), loom_nexus_files for file ids, then loom_nexus_download (installs by default).";
 
 type Handler = fn(&Loom, &Value) -> loom_core::Result<Value>;
 
@@ -49,6 +50,10 @@ fn usize_arg(args: &Value, key: &str) -> loom_core::Result<usize> {
         .and_then(Value::as_u64)
         .and_then(|n| usize::try_from(n).ok())
         .ok_or_else(|| Error::invalid(format!("missing integer argument {key:?}")))
+}
+
+fn u64_arg(args: &Value, key: &str) -> loom_core::Result<u64> {
+    args.get(key).and_then(Value::as_u64).ok_or_else(|| Error::invalid(format!("missing integer argument {key:?}")))
 }
 
 fn bool_arg(args: &Value, key: &str) -> loom_core::Result<bool> {
@@ -310,8 +315,75 @@ fn tools() -> Vec<Tool> {
             },
         },
         Tool {
+            name: "loom_nexus_status",
+            description: "Whether Nexus Mods downloads are ready (API key or captured browser session on this machine) and as whom.",
+            params: &[],
+            handler: |l, _| to_json(l.nexus_status()?),
+        },
+        Tool {
+            name: "loom_nexus_search",
+            description: "Search Nexus Mods for a game's mods by name, best-endorsed first (empty query lists the game's top mods).",
+            params: &[
+                GAME,
+                ("query", "string", "Search text (empty lists the game's most endorsed mods)", false),
+                ("count", "integer", "Results to return (default 10, max 50)", false),
+            ],
+            handler: |l, a| {
+                let count = a.get("count").and_then(Value::as_u64).map_or(10, |c| c as usize);
+                to_json(l.nexus_search(str_arg(a, "game")?, opt_str(a, "query").unwrap_or(""), count)?)
+            },
+        },
+        Tool {
+            name: "loom_nexus_files",
+            description: "A Nexus mod's info and files, with the file ids loom_nexus_download takes.",
+            params: &[GAME, ("mod_id", "integer", "Nexus mod id", true)],
+            handler: |l, a| to_json(l.nexus_files(str_arg(a, "game")?, u64_arg(a, "mod_id")?)?),
+        },
+        Tool {
+            name: "loom_nexus_mod",
+            description: "Structured details of a Nexus mod: README/description (installation instructions), requirements (other mods and DLCs), tags and files. Pass either url or (game + mod_id).",
+            params: &[
+                ("game", "string", "Game id, e.g. skyrimse (optional when url is given)", false),
+                ("mod_id", "integer", "Nexus mod id (optional when url is given)", false),
+                ("url", "string", "Nexus mod page URL (https://www.nexusmods.com/<domain>/mods/<id>)", false),
+            ],
+            handler: |l, a| {
+                if let Some(url) = opt_str(a, "url").filter(|u| !u.trim().is_empty()) {
+                    to_json(l.nexus_mod_by_url(url)?)
+                } else {
+                    to_json(l.nexus_mod(str_arg(a, "game")?, u64_arg(a, "mod_id")?)?)
+                }
+            },
+        },
+        Tool {
+            name: "loom_nexus_download",
+            description: "Download a mod from Nexus Mods into the game and install it (downloads only with install=false). Pass either url (https://www.nexusmods.com/<domain>/mods/<id> or nxm://...) or (game + mod_id). Uses the newest main file unless file_id is given. Automatically generates the signed nxm:// link and downloads via API key or captured session.",
+            params: &[
+                ("game", "string", "Game id, e.g. skyrimse (optional when url is given)", false),
+                ("mod_id", "integer", "Nexus mod id (optional when url is given)", false),
+                ("url", "string", "Nexus mod page URL or nxm:// link", false),
+                ("file_id", "integer", "File to download (default: the newest main file)", false),
+                ("install", "boolean", "Install after downloading (default true)", false),
+            ],
+            handler: |l, a| {
+                let file_id = a.get("file_id").and_then(Value::as_u64);
+                let install = a.get("install").and_then(Value::as_bool).unwrap_or(true);
+                if let Some(url) = opt_str(a, "url").filter(|u| !u.trim().is_empty()) {
+                    to_json(l.nexus_download_url(url, file_id, install, &mut |_, _| {})?)
+                } else {
+                    to_json(l.nexus_download(
+                        str_arg(a, "game")?,
+                        u64_arg(a, "mod_id")?,
+                        file_id,
+                        install,
+                        &mut |_, _| {},
+                    )?)
+                }
+            },
+        },
+        Tool {
             name: "loom_nxm_download",
-            description: "Download a Nexus Mods nxm:// link (from the site's Mod Manager Download button) and install it. Needs a Nexus API key in the user's config.",
+            description: "Download a Nexus Mods nxm:// link (from the site's Mod Manager Download button) and install it. Works with an API key or with a captured browser session.",
             params: &[
                 ("url", "string", "nxm:// link", true),
                 ("install", "boolean", "Install after downloading (default true)", false),

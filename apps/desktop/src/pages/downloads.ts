@@ -29,7 +29,7 @@ export const downloadsPage: Page = {
     const settings = await api.settings();
     el.innerHTML = `
       <div class="content">
-        ${settings.nexus_api_key_set ? "" : `<div class="card"><h3>Connect Nexus Mods</h3><div class="dim">Downloads need your personal API key (nexusmods.com → Site preferences → API). Add it in Settings.</div></div>`}
+        ${settings.nexus_api_key_set || settings.nexus_session_set ? "" : `<div class="card"><h3>Connect Nexus Mods</h3><div class="dim">Downloads need Nexus credentials: a personal API key (premium) or a one-time browser sign-in (free). Add either in Settings.</div></div>`}
         <div class="row">
           <input class="input grow" id="nxm-url" placeholder="Paste an nxm:// link" spellcheck="false">
           <button class="btn primary" id="nxm-go">Download</button>

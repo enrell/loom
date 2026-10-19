@@ -50,7 +50,7 @@ marketplace/     the plugin index (one TOML per plugin) + review checklist
 
 ```
 <library>/                      default %LOCALAPPDATA%\Loom, or LOOM_HOME
-  config.toml                   settings (Nexus API key, openvfs location, …)
+  config.toml                   settings (Nexus API key, captured Nexus session, openvfs location, …)
   plugins/<import-path>/        installed plugins
   plugins.lock                  installed plugin versions + hashes
   games/<game-id>/
@@ -121,9 +121,10 @@ In:
 - `loom doctor`: missing masters, masters after dependents, missing mod folders,
   plugin limits, missing game/openvfs
 - launch through openvfs (per-process view); tools run the same way into generated mods
-- `nxm://` handling and Nexus downloads with a personal API key
+- `nxm://` handling and Nexus downloads: personal API key (premium) or a browser
+  session captured once in Settings (free), replayed as plain HTTP requests
 - CLI with `--json` for everything; MCP server with the same operations
 - desktop app: game picker, mods, load order, downloads, embedded Nexus browser, launch
 
-Out (next): WASM plugins with code, LOOT masterlist sorting, Nexus SSO login,
-collections, auto-update, Linux.
+Out (next): WASM plugins with code, LOOT masterlist sorting, collections,
+auto-update, Linux.

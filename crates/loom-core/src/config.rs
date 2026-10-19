@@ -12,6 +12,15 @@ pub struct Config {
     /// Personal Nexus Mods API key (nexusmods.com → Site preferences → API).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nexus_api_key: Option<String>,
+    /// Nexus Mods session cookies, as one `Cookie:` header value (advanced;
+    /// lets free accounts download without the API). Captured in Settings →
+    /// Nexus Mods from the built-in Nexus browser.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nexus_cookies: Option<String>,
+    /// The user agent that issued [`Config::nexus_cookies`]. Cloudflare ties
+    /// `cf_clearance` to it, so the pair must be replayed together.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nexus_user_agent: Option<String>,
     /// Folder holding `openvfs-inject.exe` and `openvfs_hook.dll` (hook mode).
     /// Defaults to the folder of the running executable.
     #[serde(skip_serializing_if = "Option::is_none")]

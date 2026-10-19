@@ -25,7 +25,9 @@ folder. Uninstall Loom and nothing is left behind.
   BodySlide, Nemesis… run against the modded game without deploying anything, and
   their output becomes a regular, toggleable *Generated* mod.
 - **Nexus Mods built in.** Browse Nexus inside the app; *Mod Manager Download*
-  links go straight to Loom, which downloads and installs them.
+  links go straight to Loom, which downloads and installs them. Premium accounts
+  paste an API key in Settings; free accounts sign in once and Loom keeps the
+  session for background requests — no browser involved after that.
 
 ## Supported games
 

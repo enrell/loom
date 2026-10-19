@@ -76,7 +76,10 @@ enum Command {
         #[arg(long)]
         no_install: bool,
     },
-    /// Read or change settings (nexus_api_key, openvfs_dir, launch_mode, marketplace, tool_paths).
+    /// Nexus Mods: search, file listings, downloads.
+    #[command(subcommand)]
+    Nexus(NexusCmd),
+    /// Read or change settings (nexus_api_key, nexus_cookies, nexus_user_agent, openvfs_dir, launch_mode, marketplace, tool_paths).
     #[command(subcommand)]
     Config(ConfigCmd),
     /// Connect AI coding agents (Claude Code, Codex, Cursor, …) to Loom: MCP server + skill.
@@ -286,6 +289,43 @@ enum ConfigCmd {
     Set { key: String, value: String },
 }
 
+#[derive(Subcommand)]
+enum NexusCmd {
+    /// Whether Nexus Mods downloads are ready (API key or captured session).
+    Status,
+    /// Search a game's mods on Nexus Mods, best-endorsed first.
+    Search {
+        game: String,
+        /// Search text (empty lists the game's most endorsed mods).
+        query: Vec<String>,
+        #[arg(long, default_value_t = 10)]
+        count: usize,
+    },
+    /// A Nexus mod's info and files.
+    Files { game: String, mod_id: u64 },
+    /// Structured details of a Nexus mod (README/description, requirements, tags and files).
+    /// Pass `<url>` or `<game> <mod_id>`.
+    Info {
+        /// Nexus mod URL or game id.
+        target: String,
+        /// Nexus mod id (when target is a game id).
+        mod_id: Option<u64>,
+    },
+    /// Download (and install) a mod from Nexus Mods.
+    /// Pass `<url> [file_id]` or `<game> <mod_id> [file_id]`.
+    Download {
+        /// Nexus mod URL, nxm:// link, or game id.
+        target: String,
+        /// Mod id (when target is a game id) or file id (when target is a URL).
+        id: Option<u64>,
+        /// File id (when target is a game id; default: the mod's newest main file).
+        file_id: Option<u64>,
+        /// Only download into the game's downloads folder.
+        #[arg(long)]
+        no_install: bool,
+    },
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     if matches!(cli.command, Command::Mcp) {
@@ -357,6 +397,19 @@ fn mb(bytes: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     let mb = bytes as f64 / 1_048_576.0;
     if mb >= 1024.0 { format!("{:.1} GB", mb / 1024.0) } else { format!("{mb:.1} MB") }
+}
+
+/// `117682` → `118k`.
+fn human(n: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let f = n as f64;
+    if n >= 1_000_000 {
+        format!("{:.1}M", f / 1_000_000.0)
+    } else if n >= 10_000 {
+        format!("{:.0}k", f / 1_000.0)
+    } else {
+        n.to_string()
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -746,6 +799,109 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
             Out::new(&r, text)
         }
 
+        Command::Nexus(cmd) => match cmd {
+            NexusCmd::Status => {
+                let s = loom.nexus_status()?;
+                let who = s.user.as_ref().map_or(String::new(), |u| {
+                    format!(" — {} ({})", u.name, if u.is_premium { "premium" } else { "free" })
+                });
+                let mut lines = vec![match s.mode.as_str() {
+                    "api-key" => format!("Nexus downloads: API key{who}"),
+                    "session" => "Nexus downloads: captured browser session".into(),
+                    _ => "Nexus downloads are not set up".into(),
+                }];
+                lines.extend(s.problem.clone());
+                Out::new(&s, lines.join("\n"))
+            }
+            NexusCmd::Search { game, query, count } => {
+                let query = query.join(" ");
+                let found = loom.nexus_search(&game, &query, count)?;
+                let text = if found.mods.is_empty() {
+                    format!("no mods match {query:?} in {game}")
+                } else {
+                    let mut lines = vec![format!("{} matches", found.total)];
+                    for m in &found.mods {
+                        lines.push(format!(
+                            "  {:<8} {} ({}) — {} endorsements, {} downloads",
+                            m.mod_id,
+                            m.name,
+                            m.version.as_deref().unwrap_or("?"),
+                            human(m.endorsements),
+                            human(m.downloads)
+                        ));
+                    }
+                    lines.join("\n")
+                };
+                Out::new(&found, text)
+            }
+            NexusCmd::Files { game, mod_id } => {
+                let m = loom.nexus_files(&game, mod_id)?;
+                let mut lines = vec![format!(
+                    "{} ({}) — mod {mod_id}, {} files",
+                    m.mod_info.name,
+                    m.mod_info.version.as_deref().unwrap_or("?"),
+                    m.files.len()
+                )];
+                for f in &m.files {
+                    lines.push(format!(
+                        "  {:<8} {:<13} {} {}",
+                        f.file_id,
+                        f.category,
+                        f.file_name,
+                        f.size.map_or(String::new(), mb)
+                    ));
+                }
+                Out::new(&m, lines.join("\n"))
+            }
+            NexusCmd::Info { target, mod_id } => {
+                let m = match mod_id {
+                    Some(id) => loom.nexus_mod(&target, id)?,
+                    None => loom.nexus_mod_by_url(&target)?,
+                };
+                let mut lines = vec![format!(
+                    "{} ({}) — mod {}, {} files\n  url: {}",
+                    m.mod_info.summary.name,
+                    m.mod_info.summary.version.as_deref().unwrap_or("?"),
+                    m.mod_info.summary.mod_id,
+                    m.files.len(),
+                    m.mod_info.summary.url,
+                )];
+                if !m.mod_info.requirements.is_empty() {
+                    lines.push("requirements:".into());
+                    for r in &m.mod_info.requirements {
+                        let id = r.mod_id.map_or_else(|| "ext".into(), |i| i.to_string());
+                        lines.push(format!("  [{id}] {}", r.name));
+                    }
+                }
+                if !m.mod_info.description.is_empty() {
+                    lines.push(format!("\n{}", m.mod_info.description));
+                }
+                Out::new(&m, lines.join("\n"))
+            }
+            NexusCmd::Download { target, id, file_id, no_install } => {
+                let json_mode = cli.json;
+                let mut last = 0u64;
+                let mut progress = |done: u64, total: Option<u64>| {
+                    if !json_mode && done - last > 8 * 1_048_576 {
+                        last = done;
+                        eprintln!("  {} / {}", mb(done), total.map_or("?".into(), mb));
+                    }
+                };
+                let is_url = target.contains("://") || target.starts_with("nexusmods.com/") || target.starts_with("www.nexusmods.com/");
+                let r = if is_url {
+                    loom.nexus_download_url(&target, id.or(file_id), !no_install, &mut progress)?
+                } else {
+                    let mod_id = id.ok_or_else(|| Error::invalid("missing <mod_id> (pass `<game> <mod_id>` or a mod URL)"))?;
+                    loom.nexus_download(&target, mod_id, file_id, !no_install, &mut progress)?
+                };
+                let text = match &r.installed {
+                    Some(i) => format!("downloaded {} and installed {} ({})", r.archive.display(), i.name, r.via),
+                    None => format!("downloaded {} ({})", r.archive.display(), r.via),
+                };
+                Out::new(&r, text)
+            }
+        },
+
         Command::Agents(cmd) => {
             use loom_core::agents::{self, AgentEnv, McpCommand};
             let env = AgentEnv::system();
@@ -817,8 +973,10 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
         Command::Config(cmd) => match cmd {
             ConfigCmd::Get { key } => {
                 let mut v = serde_json::to_value(&loom.config).expect("json");
-                if let Some(k) = v.get_mut("nexus_api_key") {
-                    *k = json!("(set)");
+                for secret in ["nexus_api_key", "nexus_cookies"] {
+                    if let Some(k) = v.get_mut(secret) {
+                        *k = json!("(set)");
+                    }
                 }
                 let v = match key {
                     Some(k) => v.get(&k).cloned().unwrap_or(Value::Null),
@@ -829,8 +987,11 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
             }
             ConfigCmd::Set { key, value } => {
                 let c = &mut loom.config;
+                let cleared = |v: String| (!v.trim().is_empty()).then_some(v);
                 match key.as_str() {
-                    "nexus_api_key" => c.nexus_api_key = Some(value),
+                    "nexus_api_key" => c.nexus_api_key = cleared(value),
+                    "nexus_cookies" => c.nexus_cookies = cleared(value),
+                    "nexus_user_agent" => c.nexus_user_agent = cleared(value),
                     "openvfs_dir" => c.openvfs_dir = Some(value.into()),
                     "marketplace" => c.marketplace = Some(value),
                     "launch_mode" => {

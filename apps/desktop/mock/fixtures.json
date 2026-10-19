@@ -1079,10 +1079,17 @@
  ],
  "settings": {
   "nexus_api_key_set": false,
+  "nexus_session_set": false,
   "launch_mode": null,
   "marketplace": "github.com/enrell/loom/marketplace",
   "mount_available": true,
   "home": "C:\\Users\\you\\AppData\\Local\\Loom",
   "agents_wizard_seen": true
+ },
+ "nexus_status": {
+  "mode": "none",
+  "api_key": false,
+  "session": false,
+  "problem": "downloads are not set up: save a Nexus API key (Premium) or capture a browser session (free) in Settings \u2192 Nexus Mods"
  }
 }

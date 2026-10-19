@@ -44,8 +44,20 @@ same things; add `--json` for machine-readable output.
 
 - From a file: `loom_mod_install` with the archive path (.zip/.7z/.rar). The
   result's `layout` says where the content was placed — check it looks right.
-- From Nexus Mods: `loom_nxm_download` with the nxm:// link (from the site's
-  "Mod Manager Download" button). Needs the user's Nexus API key in Loom's settings.
+- From Nexus Mods (fully agent-drivable): `loom_nexus_status` first — it says
+  whether an API key or a captured browser session is in place. Then
+  `loom_nexus_search` (game id, query), `loom_nexus_mod` to read the mod's
+  README/description (installation instructions), requirements and files (by
+  URL or `game` + `mod_id`), `loom_nexus_files` for file listings, and
+  `loom_nexus_download` (accepts a mod page URL, `nxm://` link, or `game` +
+  `mod_id`; installs by default; newest main file unless `file_id`).
+  If status says nothing is set up, ask the user to add a Nexus API key
+  (premium) or sign in once in Settings → Nexus Mods (free) — never more than
+  once; Loom keeps the session. While the desktop app is open it keeps the
+  session warm by itself: if a session download fails with a stale-session or
+  Cloudflare error, wait about a minute and retry once.
+  `loom_nxm_download` instead takes an nxm:// link
+  (the site's "Mod Manager Download" button).
 - After installing a plugin-bearing mod, check `loom_load_order` and run the
   doctor loop.
 
