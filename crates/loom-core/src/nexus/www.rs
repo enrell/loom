@@ -205,9 +205,7 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     while let Some(at) = search.find(name) {
         let starts_word = at == 0 || search[..at].ends_with(|c: char| c.is_ascii_whitespace());
         let after = search[at + name.len()..].trim_start();
-        if starts_word
-            && let Some(after) = after.strip_prefix('=')
-        {
+        if starts_word && let Some(after) = after.strip_prefix('=') {
             let after = after.trim_start();
             let quote = after.chars().next()?;
             if quote == '"' || quote == '\'' {
@@ -253,7 +251,8 @@ mod tests {
 
     #[test]
     fn raw_ampersands_and_single_quotes() {
-        let html = "<mod-file-download file-id='1' download-url='nxm://g/mods/1/files/1?key=k&expires=7'></mod-file-download>";
+        let html =
+            "<mod-file-download file-id='1' download-url='nxm://g/mods/1/files/1?key=k&expires=7'></mod-file-download>";
         let urls = rendered_download(html);
         assert_eq!(urls[0].1, "nxm://g/mods/1/files/1?key=k&expires=7");
     }
@@ -262,8 +261,7 @@ mod tests {
     fn empty_and_error_links_are_filtered_by_resolve() {
         let empty = r#"<mod-file-download file-id="1" download-url=""></mod-file-download>"#;
         assert!(rendered_download(empty).iter().all(|(_, url)| url.is_empty()));
-        let err =
-            r##"<mod-file-download file-id="1" download-url="#ERROR-download-location-not-found"></mod-file-download>"##;
+        let err = r##"<mod-file-download file-id="1" download-url="#ERROR-download-location-not-found"></mod-file-download>"##;
         assert!(rendered_download(err).iter().all(|(_, url)| url.starts_with('#')));
     }
 
@@ -290,7 +288,10 @@ mod tests {
 
     #[test]
     fn absolute_redirects() {
-        assert_eq!(absolute("https://www.nexusmods.com/api/files/1/download", "/skyrim/mods/1"), "https://www.nexusmods.com/skyrim/mods/1");
+        assert_eq!(
+            absolute("https://www.nexusmods.com/api/files/1/download", "/skyrim/mods/1"),
+            "https://www.nexusmods.com/skyrim/mods/1"
+        );
         assert_eq!(absolute("https://www.nexusmods.com/x", "//cdn.example/a"), "https://cdn.example/a");
         assert_eq!(absolute("https://www.nexusmods.com/x", "https://other.example/a"), "https://other.example/a");
     }

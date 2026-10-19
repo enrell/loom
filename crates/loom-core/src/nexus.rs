@@ -58,10 +58,7 @@ impl NexusModUrl {
     pub fn parse(url: &str) -> Result<Self> {
         let bad = || Error::invalid(format!("{url:?} is not a nexusmods.com/<game>/mods/<id> link"));
         let u = url.trim();
-        let rest = u
-            .strip_prefix("https://")
-            .or_else(|| u.strip_prefix("http://"))
-            .unwrap_or(u);
+        let rest = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://")).unwrap_or(u);
         let rest = rest.split_once('#').map_or(rest, |(a, _)| a);
         let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
         let mut parts = path.trim_matches('/').split('/');
@@ -228,10 +225,7 @@ fn api_get(path: &str, key: Option<&str>, cookies: Option<&str>) -> Result<(u16,
     let mut resp = req.call().map_err(|e| Error::Network(format!("Nexus API: {e}")))?;
     let status = resp.status().as_u16();
     let mut body = Vec::new();
-    resp.body_mut()
-        .as_reader()
-        .read_to_end(&mut body)
-        .map_err(|e| Error::Network(format!("Nexus API: {e}")))?;
+    resp.body_mut().as_reader().read_to_end(&mut body).map_err(|e| Error::Network(format!("Nexus API: {e}")))?;
     Ok((status, body))
 }
 
@@ -375,9 +369,8 @@ impl Loom {
     /// (`https://www.nexusmods.com/<domain>/mods/<id>`).
     pub fn nexus_mod_by_url(&self, url: &str) -> Result<ModPage> {
         let parsed = NexusModUrl::parse(url)?;
-        let game_id = self
-            .game_for_domain(&parsed.domain)
-            .map_or_else(|_| parsed.domain.clone(), |g| g.id().to_owned());
+        let game_id =
+            self.game_for_domain(&parsed.domain).map_or_else(|_| parsed.domain.clone(), |g| g.id().to_owned());
         let gid = gql::game_id(&parsed.domain)?;
         let mod_info = gql::mod_details(&parsed.domain, gid, parsed.mod_id)?;
         let files = gql::files(&parsed.domain, gid, parsed.mod_id)?;
@@ -476,22 +469,13 @@ impl Loom {
             session.as_ref().map(|s| s.cookies.as_str()),
             link.key.as_deref().zip(link.expires),
         )?;
-        save_download(
-            &game,
-            &link.domain,
-            link.mod_id,
-            mod_info.as_ref(),
-            &file,
-            &uri,
-            "nxm".into(),
-            install,
-            progress,
-        )
+        save_download(&game, &link.domain, link.mod_id, mod_info.as_ref(), &file, &uri, "nxm".into(), install, progress)
     }
 
     /// Resolves where to download `file` from, trying the API key first
     /// (Premium) and the captured session otherwise (free).
-    fn resolve_uri(&self, domain: &str, mod_id: u64, file: &ModFile) -> Result<(String, String)> {        let key = self.nexus_key();
+    fn resolve_uri(&self, domain: &str, mod_id: u64, file: &ModFile) -> Result<(String, String)> {
+        let key = self.nexus_key();
         let session = self.nexus_session();
         if let Some(key) = &key {
             match download_link(domain, mod_id, file.file_id, Some(key), None, None) {
@@ -585,10 +569,9 @@ fn save_download(
 
 /// The game's Nexus domain, or an explanation of why there is none.
 fn nexus_domain(game: &Game) -> Result<String> {
-    game.spec()
-        .nexus_domain
-        .clone()
-        .ok_or_else(|| Error::invalid(format!("{} does not use Nexus Mods (its plugin has no nexus_domain)", game.id())))
+    game.spec().nexus_domain.clone().ok_or_else(|| {
+        Error::invalid(format!("{} does not use Nexus Mods (its plugin has no nexus_domain)", game.id()))
+    })
 }
 
 /// The file to download: `file_id`, else the newest `MAIN` file, else the
@@ -747,12 +730,8 @@ mod tests {
 
     #[test]
     fn picks_the_newest_main_file() {
-        let files = vec![
-            file(1, "MAIN", 100),
-            file(2, "MAIN", 300),
-            file(3, "OPTIONAL", 400),
-            file(4, "ARCHIVED", 500),
-        ];
+        let files =
+            vec![file(1, "MAIN", 100), file(2, "MAIN", 300), file(3, "OPTIONAL", 400), file(4, "ARCHIVED", 500)];
         assert_eq!(select_file(&files, None).unwrap().file_id, 2);
         assert_eq!(select_file(&files, Some(4)).unwrap().file_id, 4);
         assert!(select_file(&files, Some(9)).is_err());
@@ -787,7 +766,10 @@ mod tests {
         assert_eq!(u.mod_id, 12604);
         assert_eq!(u.file_id, None);
 
-        let u2 = NexusModUrl::parse("https://nexusmods.com/SkyrimSpecialEdition/mods/12604?tab=files&file_id=749043#content").unwrap();
+        let u2 = NexusModUrl::parse(
+            "https://nexusmods.com/SkyrimSpecialEdition/mods/12604?tab=files&file_id=749043#content",
+        )
+        .unwrap();
         assert_eq!(u2.domain, "skyrimspecialedition");
         assert_eq!(u2.mod_id, 12604);
         assert_eq!(u2.file_id, Some(749_043));

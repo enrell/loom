@@ -887,11 +887,14 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                         eprintln!("  {} / {}", mb(done), total.map_or("?".into(), mb));
                     }
                 };
-                let is_url = target.contains("://") || target.starts_with("nexusmods.com/") || target.starts_with("www.nexusmods.com/");
+                let is_url = target.contains("://")
+                    || target.starts_with("nexusmods.com/")
+                    || target.starts_with("www.nexusmods.com/");
                 let r = if is_url {
                     loom.nexus_download_url(&target, id.or(file_id), !no_install, &mut progress)?
                 } else {
-                    let mod_id = id.ok_or_else(|| Error::invalid("missing <mod_id> (pass `<game> <mod_id>` or a mod URL)"))?;
+                    let mod_id =
+                        id.ok_or_else(|| Error::invalid("missing <mod_id> (pass `<game> <mod_id>` or a mod URL)"))?;
                     loom.nexus_download(&target, mod_id, file_id, !no_install, &mut progress)?
                 };
                 let text = match &r.installed {

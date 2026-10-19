@@ -1,7 +1,9 @@
-import { api, type NexusStatus, type Settings } from "../api";
-import { attempt, errorText, esc, toast } from "../dom";
-import { renderAgentsCard } from "../agents";
+import { api, type NexusStatus } from "../api";
+import { attempt, busy, errorText, esc, toast } from "../dom";
+import { icon } from "../icons";
+import { renderAgentsSection } from "../agents";
 import type { Page } from "../state";
+import { resetNexusStatus } from "./nexus";
 
 const LOGIN_URL = "https://users.nexusmods.com/auth/sign_in";
 
@@ -25,17 +27,13 @@ function hide(): void {
 window.addEventListener("resize", place);
 document.addEventListener("scroll", place, { capture: true, passive: true });
 
-function statusText(st: NexusStatus): string {
-  const who = st.user ? ` as ${st.user.name}${st.user.is_premium ? " (premium)" : st.user.is_supporter ? " (supporter)" : " (free account)"}` : "";
-  if (st.mode === "api-key") return st.problem ?? `Nexus: using the saved API key${who}.`;
-  if (st.mode === "session") return st.problem ?? "Nexus: using the captured browser session.";
-  return st.problem ?? "Nexus: downloads are not set up — add an API key or a browser session.";
-}
-
-function statusFallback(s: Settings): string {
-  if (s.nexus_api_key_set) return "Nexus: using the saved API key.";
-  if (s.nexus_session_set) return "Nexus: using the captured browser session.";
-  return "Nexus: downloads are not set up — add an API key or a browser session.";
+function account(st: NexusStatus | null, sessionSet: boolean, keySet: boolean): { title: string; help: string; ok: boolean } {
+  const tier = st?.user ? (st.user.is_premium ? "Premium" : st.user.is_supporter ? "Supporter" : "Free account") : "";
+  if (st?.problem && st.mode === "none") return { title: "Not signed in", help: "Sign in once to download mods. A free account is enough.", ok: false };
+  if (st?.problem) return { title: "Needs attention", help: st.problem, ok: false };
+  if (st?.mode === "session" || st?.session || sessionSet) return { title: st?.user ? `${st.user.name} · ${tier}` : "Signed in with the browser", help: "Downloads use your browser session. Loom keeps it fresh while the app is open.", ok: true };
+  if (st?.mode === "api-key" || (!st && keySet)) return { title: st?.user ? `${st.user.name} · ${tier}` : "Using your API key", help: st?.user && !st.user.is_premium ? "API keys only download on Premium. Sign in with the browser to download on this account." : "Downloads go through the official API.", ok: !!st?.user?.is_premium || !st };
+  return { title: "Not signed in", help: "Sign in once to download mods. A free account is enough.", ok: false };
 }
 
 export const settingsPage: Page = {
@@ -46,117 +44,126 @@ export const settingsPage: Page = {
     hide();
     host = null;
     const s = await api.settings();
-    el.innerHTML = `
-      <div class="content">
-        <div class="card">
-          <h3>Nexus Mods</h3>
-          <div class="dim" id="nexus-state">${esc(statusFallback(s))}</div>
-          <form id="nexus-form" style="margin-top:14px">
-            <div><b>API key (premium account)</b></div>
-            <div class="dim">Your personal API key (nexusmods.com → Site preferences → API) downloads through the official API. Stored in your library's config.toml.</div>
-            <div class="row" style="margin-top:8px">
-              <input class="input grow" name="key" type="password" placeholder="${s.nexus_api_key_set ? "A key is saved — paste a new one to replace it" : "Paste your API key"}" autocomplete="off">
-              <button class="btn primary">Save</button>
-              ${s.nexus_api_key_set ? '<button class="btn danger" type="button" id="key-clear">Forget</button>' : ""}
-            </div>
-          </form>
-          <details style="margin-top:14px">
-            <summary class="dim" style="cursor:pointer">Advanced — free accounts: browser session (experimental)</summary>
-            <div class="dim" style="margin-top:8px">Sign in once in the window below. Loom captures the session (cookies + user agent) and keeps talking to nexusmods.com by itself — downloads stop needing the browser.</div>
-            <div class="row" style="margin-top:8px">
-              <button class="btn" id="session-connect">Sign in with browser</button>
-              <button class="btn primary" id="session-capture" style="display:none">Capture session</button>
-              <button class="btn" type="button" id="session-refresh">Refresh now</button>
-              ${s.nexus_session_set ? '<button class="btn danger" type="button" id="session-clear">Forget session</button>' : ""}
-            </div>
-            <div class="dim" id="session-note" style="margin-top:8px"></div>
-            <div id="webhost" style="display:none;height:420px;margin-top:10px;border:1px solid var(--border);border-radius:var(--radius)"></div>
-          </details>
+    el.innerHTML = `<div class="scroll" id="settings-scroll"><div class="wrap-narrow settings">
+      <h2>Nexus Mods</h2>
+      <div class="setting">
+        <div class="account">
+          <span class="avatar" id="acct-icon">${icon("user")}</span>
+          <div><div class="label" id="acct-title">${s.nexus_session_set || s.nexus_api_key_set ? "Checking…" : "Not signed in"}</div><div class="help" id="acct-help"></div></div>
         </div>
-        <div class="card">
-          <h3>Running games</h3>
-          <div class="row">
-            <select class="input" id="mode">
-              <option value="auto">Automatic (${s.mount_available ? "mount — WinFsp found" : "hook — WinFsp not found"})</option>
-              <option value="mount">Mount (WinFsp): every process sees the mods</option>
-              <option value="hook">Hook (no driver): only the game process</option>
-            </select>
-          </div>
-          ${s.mount_available ? "" : `<div class="dim" style="margin-top:8px">Install WinFsp for the most compatible mode: <span class="mono">winget install WinFsp.WinFsp</span></div>`}
+        <div class="ctl">
+          ${s.nexus_session_set ? `<button class="btn" id="session-refresh" title="Ask nexusmods.com for a fresh Cloudflare clearance now">${icon("refresh")}Refresh</button><button class="btn ghost danger" id="session-clear">Sign out</button>`
+            : `<button class="btn primary" id="session-connect">${icon("login")}Sign in</button>`}
         </div>
-        <div class="card"><h3>Library</h3><div class="kv"><span class="k">Folder</span><span class="mono">${esc(s.home)}</span><span class="k">Marketplace</span><span class="mono">${esc(s.marketplace)}</span></div></div>
-        <div class="card" id="agents-card"></div>
-      </div>`;
-    renderAgentsCard(el.querySelector<HTMLElement>("#agents-card")!);
+      </div>
+      <div class="setting block hidden" id="signin">
+        <div class="row"><span class="t2" style="flex:1">Sign in on nexusmods.com below, then press <b>I'm signed in</b>. Loom saves the session cookies on this PC only.</span>
+          <button class="btn ghost" id="session-cancel">Cancel</button><button class="btn primary" id="session-capture">${icon("check")}I'm signed in</button></div>
+        <div id="webhost" class="webhost-inline"></div>
+      </div>
+      ${s.nexus_session_set ? `<div class="setting"><div><div class="label">Switch account</div><div class="help">Sign in again with another Nexus Mods account.</div></div><div class="ctl"><button class="btn" id="session-connect">${icon("login")}Sign in again</button></div></div>` : ""}
+      <form class="setting" id="nexus-form">
+        <div><div class="label">Personal API key</div><div class="help">Optional, for Premium accounts. Find it on nexusmods.com under Site preferences, API keys.</div></div>
+        <div class="ctl">
+          <input class="input" name="key" type="password" style="width:220px" placeholder="${s.nexus_api_key_set ? "Saved. Paste to replace" : "Paste your key"}" autocomplete="off">
+          <button class="btn">Save</button>
+          ${s.nexus_api_key_set ? `<button class="btn ghost danger" type="button" id="key-clear">Forget</button>` : ""}
+        </div>
+      </form>
+      <div class="setting">
+        <div><div class="label">Mod Manager Download links</div><div class="help">Open nxm:// links from nexusmods.com in Loom, from any browser.</div></div>
+        <div class="ctl"><button class="btn" id="nxm-reg">${icon("link")}Handle nxm:// links</button></div>
+      </div>
 
-    const stateEl = el.querySelector<HTMLElement>("#nexus-state")!;
-    api.nexusStatus().then((st) => { if (st) stateEl.textContent = statusText(st); }).catch(() => {});
+      <h2>Running games</h2>
+      <div class="setting">
+        <div><div class="label">How mods reach the game</div><div class="help">${s.mount_available ? "Mount shows the modded folder to every program. Hook only redirects the game itself." : `Hook only redirects the game itself. Install WinFsp for the more compatible mount mode: <span class="mono">winget install WinFsp.WinFsp</span>`}</div></div>
+        <div class="ctl">
+          <select class="input" id="mode">
+            <option value="auto">Automatic (${s.mount_available ? "mount" : "hook"})</option>
+            <option value="mount"${s.mount_available ? "" : " disabled"}>Mount with WinFsp</option>
+            <option value="hook">Hook, no driver</option>
+          </select>
+        </div>
+      </div>
+
+      <h2>AI agents</h2>
+      <div id="agents"></div>
+
+      <h2>Library</h2>
+      <div class="setting"><div><div class="label">Folder</div><div class="path">${esc(s.home)}</div></div><div class="ctl"></div></div>
+      <div class="setting"><div><div class="label">Plugin marketplace</div><div class="path">${esc(s.marketplace)}</div></div><div class="ctl"></div></div>
+    </div></div>`;
+    renderAgentsSection(el.querySelector<HTMLElement>("#agents")!);
+
+    const showAccount = (st: NexusStatus | null) => {
+      const a = account(st, s.nexus_session_set, s.nexus_api_key_set);
+      el.querySelector("#acct-title")!.textContent = a.title;
+      el.querySelector("#acct-help")!.textContent = a.help;
+      el.querySelector("#acct-icon")!.innerHTML = icon(a.ok ? "circle-check" : "user", a.ok ? "ok-c" : "");
+    };
+    showAccount(null);
+    api.nexusStatus().then(showAccount).catch(() => {});
 
     host = el.querySelector<HTMLElement>("#webhost")!;
-    const note = el.querySelector<HTMLElement>("#session-note")!;
-    const capture = el.querySelector<HTMLButtonElement>("#session-capture")!;
-    el.querySelector<HTMLButtonElement>("#session-connect")!.addEventListener("click", async () => {
-      host!.style.display = "block";
+    const signin = el.querySelector<HTMLElement>("#signin")!;
+    el.querySelectorAll("#session-connect").forEach((b) => b.addEventListener("click", async () => {
+      signin.classList.remove("hidden");
       shown = true;
-      note.textContent = "Sign in on the page above, then click “Capture session”.";
-      capture.style.display = "";
+      signin.scrollIntoView({ block: "nearest" });
       await attempt(() => api.browserNavigate(LOGIN_URL));
       place();
-    });
-    capture.addEventListener("click", async () => {
-      capture.disabled = true;
-      note.textContent = "Capturing…";
+    }));
+    el.querySelector("#session-cancel")!.addEventListener("click", () => { hide(); signin.classList.add("hidden"); });
+    const capture = el.querySelector<HTMLElement>("#session-capture")!;
+    capture.addEventListener("click", () => busy(capture, async () => {
       const r = await attempt(() => api.nexusSessionCapture(navigator.userAgent));
-      capture.disabled = false;
-      if (!r) {
-        note.textContent = "Sign in on the page above, then click “Capture session”.";
-        return;
-      }
+      if (!r) return;
       hide();
-      host!.style.display = "none";
-      note.textContent = "";
-      capture.style.display = "none";
+      resetNexusStatus();
       toast(
-        r.has_cf ? `Browser session saved (${r.cookies} cookies).` : "Session saved, but Cloudflare's clearance is missing — reload the site in the window and capture again.",
+        r.has_cf ? "Signed in. Downloads are ready." : "Signed in, but Cloudflare's clearance is missing. Reload the page in the window and press I'm signed in again.",
         r.has_cf ? "ok" : "info",
         r.has_cf ? 4500 : 9000,
       );
       settingsPage.render(el);
-    });
-    el.querySelector("#session-refresh")?.addEventListener("click", async () => {
+    }));
+    const refresh = el.querySelector<HTMLElement>("#session-refresh");
+    refresh?.addEventListener("click", () => busy(refresh, async () => {
       const r = await attempt(() => api.nexusSessionRefresh());
-      if (r) {
-        toast(
-          r.changed ? `Session refreshed (${r.cookies} cookies)` : "No new clearance minted — the saved session was accepted",
-          r.changed ? "ok" : "info",
-        );
-      }
-    });
+      if (r) toast(r.changed ? "Session refreshed" : "The saved session is still accepted", "ok");
+    }));
     el.querySelector("#session-clear")?.addEventListener("click", async () => {
       try {
         await api.nexusSessionClear();
-        toast("Browser session forgotten", "ok");
+        resetNexusStatus();
+        toast("Signed out of Nexus Mods", "ok");
       } catch (e) {
         toast(errorText(e), "error");
       }
       settingsPage.render(el);
     });
+    el.querySelector("#nxm-reg")!.addEventListener("click", async () => {
+      const m = await attempt(() => api.registerNxm());
+      if (m) toast(m, "ok");
+    });
 
     const mode = el.querySelector<HTMLSelectElement>("#mode")!;
     mode.value = s.launch_mode ?? "auto";
-    mode.addEventListener("change", async () => { await attempt(() => api.settingsSet("launch_mode", mode.value)); toast("Saved", "ok"); });
+    mode.addEventListener("change", async () => { if ((await attempt(() => api.settingsSet("launch_mode", mode.value))) !== undefined) toast("Saved", "ok", 1800); });
     el.querySelector<HTMLFormElement>("#nexus-form")!.addEventListener("submit", async (e) => {
       e.preventDefault();
       const key = new FormData(e.target as HTMLFormElement).get("key") as string;
       if (!key.trim()) return;
       if (await attempt(() => api.settingsSet("nexus_api_key", key.trim())) !== undefined) {
+        resetNexusStatus();
         const st = await attempt(() => api.nexusStatus());
         if (st?.problem) toast(st.problem, "error");
-        else if (st?.user) toast(`Key accepted — ${st.user.name}${st.user.is_premium ? " (premium)" : " (free account — use the browser session to download)"}`, st.user.is_premium ? "ok" : "info");
-        else toast("Nexus API key saved", "ok");
+        else if (st?.user) toast(`Key accepted for ${st.user.name}${st.user.is_premium ? "" : ". It's not a Premium account, so sign in with the browser to download"}`, st.user.is_premium ? "ok" : "info", 8000);
+        else toast("API key saved", "ok");
       }
       settingsPage.render(el);
     });
-    el.querySelector("#key-clear")?.addEventListener("click", async () => { await attempt(() => api.settingsSet("nexus_api_key", null)); settingsPage.render(el); });
+    el.querySelector("#key-clear")?.addEventListener("click", async () => { await attempt(() => api.settingsSet("nexus_api_key", null)); resetNexusStatus(); settingsPage.render(el); });
   },
 };

@@ -73,6 +73,8 @@ def main():
         "market_search": market,
         "agents_list": loom("agents", "list"),
         "settings": {"nexus_api_key_set": False, "nexus_session_set": False, "launch_mode": None, "marketplace": "github.com/enrell/loom/marketplace", "mount_available": True, "home": home, "agents_wizard_seen": True},
+        "nexus_search": loom("nexus", "search", game, "--count", "24"),
+        "nexus_mod": loom("nexus", "info", game, "12604"),
         "nexus_status": {"mode": "none", "api_key": False, "session": False, "problem": "downloads are not set up: save a Nexus API key (Premium) or capture a browser session (free) in Settings → Nexus Mods"},
     }
     OUT.parent.mkdir(parents=True, exist_ok=True)

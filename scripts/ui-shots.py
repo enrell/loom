@@ -17,7 +17,7 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DIST = ROOT / "apps" / "desktop" / "dist-mock"
-PAGES = ["mods", "order", "problems", "tools", "plugins", "downloads", "settings", "add-game", "agents-wizard", "agents-wizard-choose"]
+PAGES = ["mods", "order", "nexus", "nexus&mod=12604", "problems", "tools", "plugins", "downloads", "settings", "add-game", "agents-wizard", "agents-wizard-choose"]
 EDGE = [
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -44,10 +44,10 @@ def main():
     # screenshot a moment later, so wait for each file to appear.
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
         for page in PAGES:
-            target = out / f"{page}.png"
+            target = out / f"{page.replace('&mod=', '-mod-')}.png"
             target.unlink(missing_ok=True)
             subprocess.run([
-                edge, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+                edge, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--lang=en-US",
                 f"--user-data-dir={profile}", "--window-size=1280,800", "--virtual-time-budget=4000",
                 f"--screenshot={target}", f"http://127.0.0.1:{port}/?page={page}",
             ], check=True, capture_output=True, timeout=60)

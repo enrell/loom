@@ -344,6 +344,43 @@ async fn nxm_download(app: State<'_, App>, handle: AppHandle, url: String) -> Re
     Ok(())
 }
 
+/// Searches a game's mods on Nexus Mods (anonymous GraphQL).
+#[tauri::command]
+async fn nexus_search(app: State<'_, App>, game: String, query: String, count: Option<usize>) -> Res<Value> {
+    let l = loom(&app)?;
+    blocking(move || json(l.nexus_search(&game, &query, count.unwrap_or(30)).map_err(s)?)).await
+}
+
+/// A Nexus mod's page: README, requirements, tags and files.
+#[tauri::command]
+async fn nexus_mod(app: State<'_, App>, game: String, mod_id: u64) -> Res<Value> {
+    let l = loom(&app)?;
+    blocking(move || json(l.nexus_mod(&game, mod_id).map_err(s)?)).await
+}
+
+/// Downloads and installs a mod page URL (or nxm:// link) on a worker thread,
+/// reporting progress under `key` like `nxm_download`.
+#[tauri::command]
+async fn nexus_url_download(app: State<'_, App>, handle: AppHandle, key: String, url: String, file_id: Option<u64>) -> Res<()> {
+    let l = loom(&app)?;
+    std::thread::spawn(move || {
+        let mut last = 0u64;
+        let h = handle.clone();
+        let k = key.clone();
+        let r = l.nexus_download_url(&url, file_id, true, &mut |done, total| {
+            if done - last >= 512 * 1024 || Some(done) == total {
+                last = done;
+                let _ = h.emit_to("ui", "download-progress", json!({ "url": k, "done": done, "total": total }));
+            }
+        });
+        let _ = handle.emit_to("ui", "download-finished", match r {
+            Ok(d) => json!({ "url": key, "result": d }),
+            Err(e) => json!({ "url": key, "error": e.to_string() }),
+        });
+    });
+    Ok(())
+}
+
 /// `LOOM_START_PAGE` (docs screenshots, tests): the page to open first.
 #[tauri::command]
 fn start_page() -> Option<String> {
@@ -720,6 +757,9 @@ fn main() {
             agents_export_skill,
             agents_wizard_seen,
             nxm_download,
+            nexus_search,
+            nexus_mod,
+            nexus_url_download,
             take_nxm,
             start_page,
             register_nxm,

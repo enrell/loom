@@ -39,10 +39,7 @@ fn post(query: &str, variables: &Value) -> Result<Value> {
         .map_err(|e| Error::Network(format!("Nexus GraphQL: {e}")))?;
     let status = resp.status().as_u16();
     let mut text = String::new();
-    resp.body_mut()
-        .as_reader()
-        .read_to_string(&mut text)
-        .map_err(|e| Error::Network(format!("Nexus GraphQL: {e}")))?;
+    resp.body_mut().as_reader().read_to_string(&mut text).map_err(|e| Error::Network(format!("Nexus GraphQL: {e}")))?;
     let v: Value = serde_json::from_str(&text)
         .map_err(|_| Error::Network(format!("Nexus GraphQL: unreadable reply (HTTP {status})")))?;
     if let Some(msg) = v.pointer("/errors/0/message").and_then(Value::as_str) {
@@ -84,6 +81,12 @@ pub struct ModSummary {
     pub updated_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// Small preview image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<String>,
+    /// Full-size main image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
     /// The mod's page on nexusmods.com.
     pub url: String,
 }
@@ -144,6 +147,10 @@ struct Node {
     updated_at: Option<String>,
     #[serde(rename = "modCategory")]
     category: Option<Category>,
+    #[serde(rename = "thumbnailLargeUrl")]
+    thumbnail: Option<String>,
+    #[serde(rename = "pictureUrl")]
+    picture: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -165,6 +172,8 @@ impl Node {
             adult: self.adult,
             updated_at: self.updated_at,
             category: self.category.and_then(|c| c.name),
+            thumbnail: self.thumbnail.filter(|u| !u.is_empty()),
+            picture: self.picture.filter(|u| !u.is_empty()),
         }
     }
 }
@@ -251,7 +260,7 @@ impl BigInt {
     }
 }
 
-const MOD_FIELDS: &str = "modId name version author summary downloads endorsements adultContent updatedAt modCategory { name }";
+const MOD_FIELDS: &str = "modId name version author summary downloads endorsements adultContent updatedAt modCategory { name } thumbnailLargeUrl pictureUrl";
 
 /// Searches a game's mods by name (`""` = every mod), best-endorsed first.
 /// Returns `(total matches, page of results)`.
@@ -378,11 +387,11 @@ pub fn mod_details(domain: &str, game_id: u64, mod_id: u64) -> Result<ModDetails
         if let Some(page) = reqs.nexus {
             for r in page.nodes {
                 let mid = r.mod_id.map(BigInt::into_u64).filter(|id| *id > 0);
-                let url = r
-                    .url
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| (!r.external).then(|| mid.map(|id| format!("https://www.nexusmods.com/{domain}/mods/{id}"))).flatten());
+                let url = r.url.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).or_else(|| {
+                    (!r.external)
+                        .then(|| mid.map(|id| format!("https://www.nexusmods.com/{domain}/mods/{id}")))
+                        .flatten()
+                });
                 requirements.push(ModRequirement {
                     mod_id: mid,
                     name: r.name,
