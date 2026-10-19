@@ -26,6 +26,10 @@ contribution.
   field to the plugin format (`loom-plugin`), with validation and docs.
 - Every user-facing operation is a method on `Loom`/`Game` in `loom-core`, exposed
   in the CLI, the MCP server and the desktop app. Keep the three in sync.
+- The agent skill lives in `crates/loom-core/assets/skill` (`SKILL.md` + `references/`,
+  all in English, embedded in the binary). When you add or change a CLI command, MCP
+  tool or workflow, update the matching reference; a new reference file must also be
+  listed in `SKILL_FILES` (`agents.rs`) and linked from `SKILL.md` (a test checks both).
 - Desktop UI: `apps/desktop` (TypeScript, no framework). `npm run check` must pass;
   `npm run build:mock` + `python scripts/ui-shots.py` gives headless screenshots.
 

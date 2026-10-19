@@ -114,7 +114,10 @@ In:
   The Witcher 3, Baldur's Gate 3, Stardew Valley, …)
 - game detection (Steam libraries, registry hints, manual path)
 - mods: install from archive or folder with layout detection, list, enable/disable,
-  reorder, remove; file-conflict report
+  reorder, remove; file-conflict report. `.zip` is extracted natively; `.7z`/`.rar`
+  go through 7-Zip (found on `PATH` and in the usual install folders) or bsdtar
+- AI agent integration: MCP server plus an Agent Skill folder (`SKILL.md` and
+  `references/`, embedded from `crates/loom-core/assets/skill`) installed by `loom agents setup`
 - profiles: create, switch, copy
 - load order for the `plugins-txt` capability: read masters from plugin headers,
   enable/disable, reorder, sort by masters, write `Plugins.txt`/`loadorder.txt`

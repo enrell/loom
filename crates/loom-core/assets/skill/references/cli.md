@@ -1,0 +1,25 @@
+# Command line
+
+Everything the MCP tools do is available as `loom <command>`. Add `--json` for
+machine-readable output; `--home <dir>` or `LOOM_HOME` selects another library.
+`loom --help` and `loom <command> --help` list everything.
+
+| Command | Does |
+|---|---|
+| `loom game list / add / remove / set-path / info <game>` | games |
+| `loom market search / install` | marketplace plugins |
+| `loom plugin add / remove / list / verify / check` | game support plugins |
+| `loom mod list / install / remove / enable / disable / move / rename / conflicts <game>` | mods |
+| `loom order list / enable / disable / move / sort / deploy <game>` | plugin load order |
+| `loom doctor <game>` | problems with fixes |
+| `loom profile list / new / switch / remove <game>` | profiles |
+| `loom nexus status / search / info / files / download` | Nexus Mods |
+| `loom nxm <link>` | download an `nxm://` link |
+| `loom tool list / run <game>` | companion tools |
+| `loom overwrite to-mod <game> <name>` | keep generated files as a mod |
+| `loom launch <game> [--exe id] [--mode mount\|hook] [-- args]` | start the game |
+| `loom config get / set` | settings (nexus_api_key, nexus_cookies, openvfs_dir, launch_mode, marketplace, tool_paths) |
+| `loom agents list / setup / remove / skill <dir>` | connect AI agents; export this skill |
+| `loom mcp` | MCP server on stdio |
+
+The workflows in the other references apply unchanged; only the syntax differs.

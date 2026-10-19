@@ -83,7 +83,14 @@ fn extractors(archive: &Path, dest: &Path) -> Vec<(PathBuf, Vec<std::ffi::OsStri
     let tar = |exe: PathBuf| (exe, vec!["-x".into(), "-f".into(), archive.into(), "-C".into(), dest.into()]);
     let mut list = vec![seven("7z"), seven("7za"), seven("7zz")];
     if cfg!(windows) {
-        list.push(seven(r"C:\Program Files\7-Zip\7z.exe"));
+        let mut dirs = Vec::new();
+        for var in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
+            dirs.extend(std::env::var_os(var).map(PathBuf::from));
+        }
+        dirs.extend(std::env::var_os("LOCALAPPDATA").map(|p| Path::new(&p).join("Programs")));
+        for dir in dirs {
+            list.push(seven(&dir.join("7-Zip").join("7z.exe").to_string_lossy()));
+        }
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
         list.push(tar(Path::new(&root).join("System32").join("tar.exe")));
     }
@@ -109,8 +116,9 @@ fn extract_external(archive: &Path, dest: &Path) -> Result<()> {
         }
     }
     Err(Error::invalid(format!(
-        "no program to extract {} — install 7-Zip (tried {})",
+        "no program to extract {} — install 7-Zip{} (tried {})",
         archive.display(),
+        if cfg!(windows) { " (`winget install 7zip.7zip`)" } else { "" },
         tried.join(", ")
     )))
 }

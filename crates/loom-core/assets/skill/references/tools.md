@@ -1,0 +1,33 @@
+# Tools and launching
+
+## Tools (translators, editors, generators)
+
+`loom_tools` lists the tools a game's plugin declares and whether each is
+installed. `loom_tool_run` starts one inside the game's virtual view, so it sees
+the modded game; whatever it writes becomes the "Generated - <tool>" mod. Read
+each tool's `agent_notes` before running it.
+
+Typical tools: SSE Auto Translator, xEdit (merged patches), BodySlide (built
+meshes), Pandora/Nemesis (animations). Rebuild generated output after adding or
+removing the mods it depends on, and keep the generated mod enabled.
+
+### Translating a modlist (e.g. Skyrim with SSE Auto Translator)
+
+Run the translator, let it match every installed mod with its published
+translation, keep the generated mod above the mods it translates (index 0 is
+safest), then run the doctor loop. Translation mods downloaded from Nexus should
+sit directly above the mod they translate.
+
+## Launching
+
+Only when the user asked to play. `loom_launch` starts the game with the active
+profile's mods projected by the VFS.
+
+- Games with a script extender (SKSE, F4SE, SFSE) must be started through it,
+  otherwise its plugins (DLL mods, Engine Fixes preloader) never load. Read the
+  executable ids in `loom_game_info` and pass the extender's id (CLI:
+  `loom launch skyrimse --exe skse`). The default exe starts the vanilla game.
+- Launch modes: `mount` (WinFsp) or `hook` (openvfs injection); the default
+  works for most setups.
+- After a launch, files the game wrote are in the profile's overwrite folder
+  (`references/other-modifications.md`).

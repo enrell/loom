@@ -19,7 +19,30 @@ use crate::error::{Context, Error, Result};
 use crate::fsx;
 
 /// The Loom skill, shared by every agent that reads skills.
-pub const SKILL: &str = include_str!("../assets/SKILL.md");
+pub const SKILL: &str = include_str!("../assets/skill/SKILL.md");
+
+/// Every file of the skill folder, relative to `<skills>/loom/`.
+const SKILL_FILES: &[(&str, &str)] = &[
+    ("SKILL.md", SKILL),
+    ("references/mods.md", include_str!("../assets/skill/references/mods.md")),
+    ("references/doctor.md", include_str!("../assets/skill/references/doctor.md")),
+    ("references/plugins.md", include_str!("../assets/skill/references/plugins.md")),
+    ("references/tools.md", include_str!("../assets/skill/references/tools.md")),
+    ("references/cli.md", include_str!("../assets/skill/references/cli.md")),
+    ("references/other-modifications.md", include_str!("../assets/skill/references/other-modifications.md")),
+];
+
+/// Writes the skill folder into `dir` (replacing what was there) and returns `SKILL.md`'s path.
+fn write_skill(dir: &Path) -> Result<PathBuf> {
+    if dir.is_dir() {
+        std::fs::remove_dir_all(dir).ctx(|| format!("replacing {}", dir.display()))?;
+    }
+    for (rel, text) in SKILL_FILES {
+        let p = dir.join(rel);
+        fsx::write_atomic(&p, text.as_bytes()).ctx(|| format!("writing {}", p.display()))?;
+    }
+    Ok(dir.join("SKILL.md"))
+}
 
 /// MCP server name in agents' configs.
 pub const SERVER: &str = "loom";
@@ -307,8 +330,8 @@ pub fn setup(env: &AgentEnv, id: &str, mcp: &McpCommand) -> Result<SetupReport> 
         }
     }
     let skill = skill_path(env, s);
-    if let Some(p) = &skill {
-        fsx::write_atomic(p, SKILL.as_bytes()).ctx(|| format!("writing {}", p.display()))?;
+    if let Some(dir) = skill.as_deref().and_then(Path::parent) {
+        write_skill(dir)?;
     }
     Ok(SetupReport { id: s.id, config_path: config, skill_path: skill, via_cli, backup })
 }
@@ -346,12 +369,10 @@ pub fn remove(env: &AgentEnv, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Writes the Loom skill folder (`<dir>/loom/SKILL.md`) for agents Loom
-/// doesn't configure itself (e.g. to upload to Claude Desktop).
+/// Writes the Loom skill folder (`<dir>/loom/SKILL.md` and `references/`) for
+/// agents Loom doesn't configure itself (e.g. to upload to Claude Desktop).
 pub fn export_skill(dir: &Path) -> Result<PathBuf> {
-    let p = dir.join(SERVER).join("SKILL.md");
-    fsx::write_atomic(&p, SKILL.as_bytes()).ctx(|| format!("writing {}", p.display()))?;
-    Ok(p)
+    write_skill(&dir.join(SERVER))
 }
 
 // ---------------------------------------------------------------- formats
@@ -620,5 +641,16 @@ mod tests {
         let (front, body) = SKILL.trim_start_matches("---\n").split_once("\n---\n").unwrap();
         assert!(front.contains("name: loom") && front.contains("description: "));
         assert!(body.contains("loom_doctor"));
+    }
+
+    #[test]
+    fn skill_references_are_all_shipped() {
+        for (rel, text) in SKILL_FILES.iter().filter(|(r, _)| r.starts_with("references/")) {
+            assert!(SKILL.contains(rel), "SKILL.md never points to {rel}");
+            assert!(!text.trim().is_empty(), "{rel} is empty");
+        }
+        let t = tempfile::tempdir().unwrap();
+        let p = export_skill(t.path()).unwrap();
+        assert!(p.is_file() && p.parent().unwrap().join("references/mods.md").is_file());
     }
 }
