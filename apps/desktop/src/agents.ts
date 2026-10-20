@@ -18,6 +18,11 @@ function status(a: Agent): string {
   return `<span class="t2">Installed, not connected</span>`;
 }
 
+/** Identifies one agent in one place: the same agent can run on both. */
+function key(a: Agent): string {
+  return `${a.id}|${a.location}`;
+}
+
 /** Buttons for an agent that isn't installed yet. */
 function getIt(a: Agent): string {
   return `<button class="btn sm ghost" data-home="${esc(a.homepage)}">${icon("external-link", "sm")}Get it</button>
@@ -70,17 +75,25 @@ export function openAgentWizard(step = 0): Promise<void> {
     const choose = async () => {
       box.innerHTML = `<h2>Choose agents</h2><div class="loading" style="padding:20px 0">${icon("loader", "spin")}Looking for agents on this PC…</div>`;
       agents = (await attempt(() => api.agentsList())) ?? [];
-      chosen = new Set(agents.filter((a) => a.installed && !a.mcp).map((a) => a.id));
+      chosen = new Set(agents.filter((a) => a.installed && !a.mcp).map((a) => key(a)));
       const anyInstalled = agents.some((a) => a.installed);
+      const groups = new Map<string, Agent[]>();
+      for (const a of agents) {
+        const g = groups.get(a.location) ?? [];
+        g.push(a);
+        groups.set(a.location, g);
+      }
       box.innerHTML = `
         <h2>Choose agents</h2>
         <p>${anyInstalled ? "Agents found on this PC are selected. You can connect others later from Settings." : "No agent found on this PC. Install one, then connect it from Settings."}</p>
         <div class="agent-list">
-          ${agents.map((a) => `
+          ${[...groups].map(([loc, list]) => `
+            ${groups.size > 1 ? `<div class="t3" style="margin:10px 0 4px">${esc(loc)}</div>` : ""}
+            ${list.map((a) => `
             <div class="agent${a.installed ? "" : " missing"}">
-              <label><input type="checkbox" value="${esc(a.id)}" ${chosen.has(a.id) ? "checked" : ""} ${a.installed ? "" : "disabled"}><span class="ellipsis"><b>${esc(a.name)}</b></span></label>
+              <label><input type="checkbox" value="${esc(key(a))}" ${chosen.has(key(a)) ? "checked" : ""} ${a.installed ? "" : "disabled"}><span class="ellipsis"><b>${esc(a.name)}</b></span></label>
               ${a.installed ? status(a) : getIt(a)}
-            </div>`).join("")}
+            </div>`).join("")}`).join("")}
         </div>
         <div class="actions"><button class="btn ghost" data-back>${icon("arrow-left", "sm")}Back</button><span class="spacer"></span><button class="btn ghost" data-skip>Later</button><button class="btn primary" data-go>Connect</button></div>`;
       wireCommon(box);
@@ -94,18 +107,23 @@ export function openAgentWizard(step = 0): Promise<void> {
       box.querySelector("[data-back]")!.addEventListener("click", intro);
       box.querySelector("[data-skip]")!.addEventListener("click", close);
       go.addEventListener("click", () => busy(go, async () => {
-        results = (await attempt(() => api.agentsSetup([...chosen]))) ?? [];
+        results = [];
+        for (const pick of chosen) {
+          const [id, loc] = pick.split("|");
+          const r = await attempt(() => api.agentsSetup([id], loc));
+          results.push(...(r ?? []));
+        }
         done();
       }));
     };
 
     const done = () => {
-      const name = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
+      const name = (id: string, loc: string) => agents.find((a) => a.id === id && a.location === loc)?.name ?? id;
       const ok = results.filter((r) => r.ok);
       box.innerHTML = `
         <h2>${ok.length ? "Loom is connected" : "Nothing was connected"}</h2>
         <div class="agent-list">
-          ${results.map((r) => `<div class="agent"><div style="flex:1;min-width:0"><b>${esc(name(r.id))}</b>
+          ${results.map((r) => `<div class="agent"><div style="flex:1;min-width:0"><b>${esc(name(r.id, r.location))}</b>
             <div class="t3 mono ellipsis" style="margin-top:2px" title="${esc(r.ok ? r.report?.config_path : r.error)}">${esc(r.ok ? r.report?.config_path : r.error)}</div></div>
             ${r.ok ? `<span class="row ok-c" style="gap:4px">${icon("check", "sm")}Connected</span>` : `<span class="row danger-c" style="gap:4px">${icon("alert-circle", "sm")}Failed</span>`}</div>`).join("")}
         </div>
@@ -125,17 +143,25 @@ export function openAgentWizard(step = 0): Promise<void> {
 /** Renders the Settings → AI agents rows into `el`. */
 export async function renderAgentsSection(el: HTMLElement): Promise<void> {
   const agents = (await attempt(() => api.agentsList())) ?? [];
+  const groups = new Map<string, Agent[]>();
+  for (const a of agents) {
+    const g = groups.get(a.location) ?? [];
+    g.push(a);
+    groups.set(a.location, g);
+  }
   el.innerHTML = `
     <p class="t2" style="margin:12px 0 4px;max-width:620px">Connected agents get Loom's MCP server, and where supported the Loom skill, so they can manage mods for you. Any other MCP client can run <span class="mono">loom mcp</span>.</p>
-    ${agents.map((a) => `
+    ${[...groups].map(([loc, list]) => `
+      ${groups.size > 1 ? `<div class="t3" style="margin:14px 0 4px">${esc(loc)}</div>` : ""}
+      ${list.map((a) => `
       <div class="setting">
         <div class="row" style="gap:12px"><span class="avatar" style="width:30px;height:30px">${icon("robot", "sm")}</span><div><div class="label">${esc(a.name)}</div><div class="help" style="font-size:12px">${status(a)}</div></div></div>
         <div class="ctl">${
           !a.installed ? getIt(a)
-          : a.mcp ? `<button class="btn sm" data-setup="${esc(a.id)}">Update</button><button class="btn sm ghost danger" data-remove="${esc(a.id)}">Disconnect</button>`
-          : `<button class="btn sm primary" data-setup="${esc(a.id)}">Connect</button>`
+          : a.mcp ? `<button class="btn sm" data-setup="${esc(key(a))}">Update</button><button class="btn sm ghost danger" data-remove="${esc(key(a))}">Disconnect</button>`
+          : `<button class="btn sm primary" data-setup="${esc(key(a))}">Connect</button>`
         }</div>
-      </div>`).join("")}
+      </div>`).join("")}`).join("")}
     <div class="row wrap" style="margin-top:12px">
       <button class="btn sm ghost" data-refresh>${icon("refresh", "sm")}Check again</button>
       <button class="btn sm ghost" data-wizard>${icon("robot", "sm")}Setup guide</button>
@@ -143,12 +169,14 @@ export async function renderAgentsSection(el: HTMLElement): Promise<void> {
     </div>`;
   wireCommon(el);
   el.querySelectorAll<HTMLElement>("[data-setup]").forEach((b) => b.addEventListener("click", () => busy(b, async () => {
-    const [r] = (await attempt(() => api.agentsSetup([b.dataset.setup!]))) ?? [];
+    const [id, loc] = b.dataset.setup!.split("|");
+    const [r] = (await attempt(() => api.agentsSetup([id], loc))) ?? [];
     if (r?.ok) toast("Connected. Restart the agent to use Loom.", "ok"); else if (r) toast(r.error ?? "Failed", "error");
     renderAgentsSection(el);
   })));
   el.querySelectorAll<HTMLElement>("[data-remove]").forEach((b) => b.addEventListener("click", async () => {
-    await attempt(() => api.agentsRemove(b.dataset.remove!));
+    const [id, loc] = b.dataset.remove!.split("|");
+    await attempt(() => api.agentsRemove(id, loc));
     renderAgentsSection(el);
   }));
   el.querySelector("[data-refresh]")!.addEventListener("click", () => renderAgentsSection(el));

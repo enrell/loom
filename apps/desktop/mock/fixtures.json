@@ -1009,6 +1009,7 @@
   {
    "id": "claude-code",
    "name": "Claude Code",
+   "location": "Windows",
    "installed": true,
    "mcp": false,
    "skill": false,
@@ -1019,6 +1020,7 @@
   {
    "id": "claude-desktop",
    "name": "Claude Desktop",
+   "location": "Windows",
    "installed": true,
    "mcp": false,
    "skill": null,
@@ -1029,6 +1031,7 @@
   {
    "id": "codex",
    "name": "Codex CLI",
+   "location": "Windows",
    "installed": false,
    "mcp": false,
    "skill": false,
@@ -1039,6 +1042,7 @@
   {
    "id": "cursor",
    "name": "Cursor",
+   "location": "Windows",
    "installed": true,
    "mcp": false,
    "skill": null,
@@ -1049,6 +1053,7 @@
   {
    "id": "vscode",
    "name": "VS Code (Copilot)",
+   "location": "Windows",
    "installed": false,
    "mcp": false,
    "skill": null,
@@ -1059,9 +1064,10 @@
   {
    "id": "opencode",
    "name": "OpenCode",
+   "location": "Windows",
    "installed": true,
    "mcp": false,
-   "skill": null,
+   "skill": false,
    "config_path": "C:\\Users\\you\\.config\\opencode\\opencode.json",
    "homepage": "https://opencode.ai",
    "install": "npm install -g opencode-ai"
@@ -1069,12 +1075,57 @@
   {
    "id": "gemini",
    "name": "Gemini CLI",
+   "location": "Windows",
    "installed": false,
    "mcp": false,
    "skill": null,
    "config_path": "C:\\Users\\you\\.gemini\\settings.json",
    "homepage": "https://github.com/google-gemini/gemini-cli",
    "install": "npm install -g @google/gemini-cli"
+  },
+  {
+   "id": "agy",
+   "name": "Antigravity CLI (agy)",
+   "location": "Windows",
+   "installed": true,
+   "mcp": false,
+   "skill": false,
+   "config_path": "C:\\Users\\you\\.gemini\\config\\mcp_config.json",
+   "homepage": "https://antigravity.google",
+   "install": "irm https://antigravity.google/cli/install.ps1 | iex"
+  },
+  {
+   "id": "grok",
+   "name": "Grok CLI",
+   "location": "Windows",
+   "installed": true,
+   "mcp": false,
+   "skill": false,
+   "config_path": "C:\\Users\\you\\.grok\\config.toml",
+   "homepage": "https://x.ai/cli",
+   "install": "irm https://x.ai/cli/install.ps1 | iex"
+  },
+  {
+   "id": "claude-code",
+   "name": "Claude Code",
+   "location": "WSL: archlinux",
+   "installed": true,
+   "mcp": true,
+   "skill": true,
+   "config_path": "\\\\wsl.localhost\\archlinux\\home\\you\\.claude.json",
+   "homepage": "https://claude.com/claude-code",
+   "install": "npm install -g @anthropic-ai/claude-code"
+  },
+  {
+   "id": "agy",
+   "name": "Antigravity CLI (agy)",
+   "location": "WSL: archlinux",
+   "installed": true,
+   "mcp": false,
+   "skill": false,
+   "config_path": "\\\\wsl.localhost\\archlinux\\home\\you\\.gemini\\config\\mcp_config.json",
+   "homepage": "https://antigravity.google",
+   "install": "irm https://antigravity.google/cli/install.ps1 | iex"
   }
  ],
  "settings": {

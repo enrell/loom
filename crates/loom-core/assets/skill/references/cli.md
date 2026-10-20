@@ -28,4 +28,8 @@ machine-readable output; `--home <dir>` or `LOOM_HOME` selects another library.
 | `loom agents list / setup [--all] [--in windows\|wsl\|<distro>] / remove / skill <dir>` | connect AI agents on Windows and in WSL; export this skill |
 | `loom mcp` | MCP server on stdio |
 
+`loom agents setup` connects Claude Code, Claude Desktop, Codex CLI, Cursor, VS Code
+(Copilot), OpenCode, Gemini CLI, Antigravity CLI (`agy`) and Grok CLI, on Windows and in
+each WSL distribution where they are installed.
+
 The workflows in the other references apply unchanged; only the syntax differs.

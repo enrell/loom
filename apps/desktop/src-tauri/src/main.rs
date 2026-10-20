@@ -277,34 +277,72 @@ async fn settings_set(app: State<'_, App>, key: String, value: Option<String>) -
 
 // ---------------------------------------------------------------- AI agents
 
-#[tauri::command]
-async fn agents_list() -> Res<Value> {
-    json(loom_core::agents::list(&loom_core::agents::AgentEnv::system()))
+/// Every place agents run: this PC and each WSL distribution.
+fn agent_places() -> Res<Vec<loom_core::agents::AgentEnv>> {
+    loom_core::agents::environments(None).map_err(s)
 }
 
-/// Registers Loom in each agent; one result per agent so a failure in one
-/// doesn't hide the others. The MCP server is this executable (`… mcp`).
+/// The places to act on: the one named (`Windows`, `WSL: archlinux`), or all.
+fn agent_places_named(location: Option<&str>) -> Res<Vec<loom_core::agents::AgentEnv>> {
+    let mut all = agent_places()?;
+    if let Some(l) = location {
+        all.retain(|e| e.is_called(l));
+    }
+    Ok(all)
+}
+
 #[tauri::command]
-async fn agents_setup(app: State<'_, App>, ids: Vec<String>) -> Res<Value> {
+async fn agents_list() -> Res<Value> {
+    // Reading the WSL distributions starts them, which takes a while: off the
+    // UI thread.
+    blocking(|| {
+        let mut out = Vec::new();
+        for env in agent_places()? {
+            out.extend(loom_core::agents::list(&env));
+        }
+        Ok(json!(out))
+    })
+    .await
+}
+
+/// Registers Loom in each agent; one result per agent and place so a failure
+/// in one doesn't hide the others. The MCP server is this executable
+/// (`… mcp`). Without a place named, agents are set up here always, and in
+/// WSL where they're installed.
+#[tauri::command]
+async fn agents_setup(app: State<'_, App>, ids: Vec<String>, location: Option<String>) -> Res<Value> {
     let exe = std::env::current_exe().map_err(s)?;
     let mcp = loom_core::agents::McpCommand::for_exe(exe, &app.home);
-    let env = loom_core::agents::AgentEnv::system();
     blocking(move || {
-        Ok(Value::Array(
-            ids.iter()
-                .map(|id| match loom_core::agents::setup(&env, id, &mcp) {
-                    Ok(r) => json!({ "id": id, "ok": true, "report": r }),
-                    Err(e) => json!({ "id": id, "ok": false, "error": e.to_string() }),
-                })
-                .collect(),
-        ))
+        let mut out = Vec::new();
+        for env in agent_places_named(location.as_deref())? {
+            let status = loom_core::agents::list(&env);
+            for id in &ids {
+                let here = status.iter().any(|a| a.id == id);
+                if env.wsl.is_some() && !here && location.is_none() {
+                    continue;
+                }
+                let r = match loom_core::agents::setup(&env, id, &mcp) {
+                    Ok(r) => json!({ "id": id, "location": r.location, "ok": true, "report": r }),
+                    Err(e) => json!({ "id": id, "location": env.label, "ok": false, "error": e.to_string() }),
+                };
+                out.push(r);
+            }
+        }
+        Ok(Value::Array(out))
     })
     .await
 }
 
 #[tauri::command]
-async fn agents_remove(id: String) -> Res<()> {
-    loom_core::agents::remove(&loom_core::agents::AgentEnv::system(), &id).map_err(s)
+async fn agents_remove(id: String, location: Option<String>) -> Res<()> {
+    blocking(move || {
+        for env in agent_places_named(location.as_deref())? {
+            loom_core::agents::remove(&env, &id).map_err(s)?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]

@@ -278,7 +278,7 @@ enum Format {
     VsCode,
     /// `{ "mcp": { name: { type: "local", command: [..], environment, enabled } } }` (OpenCode).
     OpenCode,
-    /// `[mcp_servers.<name>] command, args, env` (Codex).
+    /// `[mcp_servers.<name>] command, args, env` (Codex, Grok).
     CodexToml,
 }
 
@@ -374,7 +374,7 @@ const AGENTS: &[Spec] = &[
         appdata_dirs: &[],
         format: Format::OpenCode,
         config: Base::Home(".config/opencode/opencode.json"),
-        skills: None,
+        skills: Some(".config/opencode/skills"),
         homepage: "https://opencode.ai",
         install: "npm install -g opencode-ai",
     },
@@ -389,6 +389,31 @@ const AGENTS: &[Spec] = &[
         skills: None,
         homepage: "https://github.com/google-gemini/gemini-cli",
         install: "npm install -g @google/gemini-cli",
+    },
+    Spec {
+        id: "agy",
+        name: "Antigravity CLI (agy)",
+        exes: &["agy"],
+        // `.gemini/antigravity-cli`, not `.gemini`: that one is Gemini CLI's.
+        home_dirs: &[".gemini/antigravity-cli"],
+        appdata_dirs: &[],
+        format: Format::McpServers,
+        config: Base::Home(".gemini/config/mcp_config.json"),
+        skills: Some(".gemini/config/skills"),
+        homepage: "https://antigravity.google",
+        install: "irm https://antigravity.google/cli/install.ps1 | iex",
+    },
+    Spec {
+        id: "grok",
+        name: "Grok CLI",
+        exes: &["grok"],
+        home_dirs: &[".grok"],
+        appdata_dirs: &[],
+        format: Format::CodexToml,
+        config: Base::Home(".grok/config.toml"),
+        skills: Some(".grok/skills"),
+        homepage: "https://x.ai/cli",
+        install: "irm https://x.ai/cli/install.ps1 | iex",
     },
 ];
 
@@ -519,6 +544,14 @@ pub fn remove(env: &AgentEnv, id: &str) -> Result<()> {
                     t.remove(SERVER);
                 }
             })?,
+            Format::OpenCode => edit_json(&config, |root| {
+                if let Some(mcp) = root.get_mut("mcp").and_then(Value::as_object_mut) {
+                    mcp.remove(SERVER);
+                    if let Some(servers) = mcp.get_mut("servers").and_then(Value::as_object_mut) {
+                        servers.remove(SERVER);
+                    }
+                }
+            })?,
             f => edit_json(&config, |root| {
                 if let Some(m) = root.get_mut(json_key(f)).and_then(Value::as_object_mut) {
                     m.remove(SERVER);
@@ -552,6 +585,33 @@ fn json_key(f: Format) -> &'static str {
     }
 }
 
+/// OpenCode keeps its servers under `mcp.servers`; older configs (and older
+/// OpenCode versions) list them directly under `mcp`, which is still read but
+/// deprecated. Loom follows the shape the file already uses, so it never
+/// mixes the two in one config.
+fn opencode_servers(root: &mut Map<String, Value>) -> &mut Map<String, Value> {
+    let mcp = root.entry("mcp").or_insert_with(|| json!({}));
+    if !mcp.is_object() {
+        *mcp = json!({});
+    }
+    let mcp = mcp.as_object_mut().expect("object");
+    let legacy = mcp.keys().filter(|k| k.as_str() != "servers").any(|k| looks_like_server(&mcp[k]));
+    if legacy {
+        return mcp;
+    }
+    let servers = mcp.entry("servers").or_insert_with(|| json!({}));
+    if !servers.is_object() {
+        *servers = json!({});
+    }
+    servers.as_object_mut().expect("object")
+}
+
+/// Whether a value under `mcp` is a server (rather than a setting like
+/// `timeout`).
+fn looks_like_server(v: &Value) -> bool {
+    v.as_object().is_some_and(|o| o.contains_key("type") || o.contains_key("command") || o.contains_key("url"))
+}
+
 fn set_json(root: &mut Map<String, Value>, f: Format, m: &McpCommand) {
     let cmd = m.command.display().to_string();
     let mut entry = match f {
@@ -566,6 +626,10 @@ fn set_json(root: &mut Map<String, Value>, f: Format, m: &McpCommand) {
     };
     if let Some(env) = m.env_json() {
         entry[if f == Format::OpenCode { "environment" } else { "env" }] = env;
+    }
+    if f == Format::OpenCode {
+        opencode_servers(root).insert(SERVER.into(), entry);
+        return;
     }
     let servers = root.entry(json_key(f)).or_insert_with(|| json!({}));
     if !servers.is_object() {
@@ -600,6 +664,13 @@ fn is_registered(config: &Path, f: Format) -> bool {
         Format::CodexToml => text
             .parse::<toml_edit::DocumentMut>()
             .is_ok_and(|d| d.get("mcp_servers").and_then(|t| t.get(SERVER)).is_some()),
+        Format::OpenCode => {
+            serde_json::from_str::<Value>(&text).is_ok_and(|v| {
+                let Some(mcp) = v.get("mcp") else { return false };
+                // The current shape and the deprecated one.
+                mcp.get("servers").and_then(|s| s.get(SERVER)).is_some() || mcp.get(SERVER).is_some()
+            })
+        }
         f => {
             serde_json::from_str::<Value>(&text).is_ok_and(|v| v.get(json_key(f)).and_then(|m| m.get(SERVER)).is_some())
         }
@@ -754,25 +825,123 @@ mod tests {
     fn per_agent_shapes_and_skills() {
         let t = tempfile::tempdir().unwrap();
         let env = AgentEnv::sandbox(t.path());
-        for id in ["claude-code", "codex", "cursor", "vscode", "opencode", "gemini"] {
+        for id in ["claude-code", "codex", "cursor", "vscode", "opencode", "gemini", "agy", "grok"] {
             setup(&env, id, &cmd()).unwrap();
         }
         let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
         let vs: Value = serde_json::from_str(&read(env.appdata.join("Code/User/mcp.json"))).unwrap();
         assert_eq!(vs["servers"]["loom"]["type"], "stdio");
         let oc: Value = serde_json::from_str(&read(env.home.join(".config/opencode/opencode.json"))).unwrap();
-        assert_eq!(oc["mcp"]["loom"]["command"][1], "mcp");
-        assert_eq!(oc["mcp"]["loom"]["environment"]["LOOM_HOME"], r"D:\Mods");
+        assert_eq!(oc["mcp"]["servers"]["loom"]["command"][1], "mcp");
+        assert_eq!(oc["mcp"]["servers"]["loom"]["environment"]["LOOM_HOME"], r"D:\Mods");
         let codex = read(env.home.join(".codex/config.toml"));
         assert!(codex.contains("[mcp_servers.loom]"), "{codex}");
         assert!(codex.contains("[mcp_servers.loom.env]"), "{codex}");
         assert!(read(env.home.join(".claude/skills/loom/SKILL.md")).starts_with("---\nname: loom"));
         assert!(env.home.join(".codex/skills/loom/SKILL.md").is_file());
+        assert!(env.home.join(".config/opencode/skills/loom/SKILL.md").is_file());
         let all = list(&env);
         assert!(all.iter().filter(|a| a.id != "claude-desktop").all(|a| a.mcp), "{all:#?}");
         remove(&env, "codex").unwrap();
         assert!(!read(env.home.join(".codex/config.toml")).contains("[mcp_servers.loom]"));
         assert!(!env.home.join(".codex/skills/loom").exists());
+    }
+
+    #[test]
+    fn agy_and_grok_get_their_own_files() {
+        let t = tempfile::tempdir().unwrap();
+        let env = AgentEnv::sandbox(t.path());
+        // agy keeps other settings in the same file; they must survive.
+        let agy_cfg = env.home.join(".gemini/config/mcp_config.json");
+        std::fs::create_dir_all(agy_cfg.parent().unwrap()).unwrap();
+        std::fs::write(&agy_cfg, r#"{"trustedWorkspaces":["/home/me"]}"#).unwrap();
+        // grok keeps its servers in TOML, next to its other settings.
+        let grok_cfg = env.home.join(".grok/config.toml");
+        std::fs::create_dir_all(grok_cfg.parent().unwrap()).unwrap();
+        std::fs::write(&grok_cfg, "model = \"grok-4\"\n\n[mcp_servers.other]\ncommand = \"x\"\n").unwrap();
+
+        setup(&env, "agy", &cmd()).unwrap();
+        setup(&env, "grok", &cmd()).unwrap();
+
+        let agy: Value = serde_json::from_str(&std::fs::read_to_string(&agy_cfg).unwrap()).unwrap();
+        assert_eq!(agy["trustedWorkspaces"][0], "/home/me");
+        assert_eq!(agy["mcpServers"]["loom"]["args"], json!(["mcp"]));
+        assert_eq!(agy["mcpServers"]["loom"]["env"]["LOOM_HOME"], r"D:\Mods");
+        assert!(env.home.join(".gemini/config/skills/loom/SKILL.md").is_file());
+
+        let grok = std::fs::read_to_string(&grok_cfg).unwrap();
+        assert!(grok.contains("model = \"grok-4\""), "{grok}");
+        assert!(grok.contains("[mcp_servers.other]"), "{grok}");
+        assert!(grok.contains("[mcp_servers.loom]"), "{grok}");
+        assert!(grok.contains("[mcp_servers.loom.env]"), "{grok}");
+        assert!(env.home.join(".grok/skills/loom/SKILL.md").is_file());
+
+        remove(&env, "grok").unwrap();
+        let grok = std::fs::read_to_string(&grok_cfg).unwrap();
+        assert!(!grok.contains("[mcp_servers.loom]"), "{grok}");
+        assert!(grok.contains("[mcp_servers.other]"), "{grok}");
+        assert!(!env.home.join(".grok/skills/loom").exists());
+    }
+
+    #[test]
+    fn opencode_keeps_the_shape_its_config_already_uses() {
+        let t = tempfile::tempdir().unwrap();
+        let env = AgentEnv::sandbox(t.path());
+        let cfg = env.home.join(".config/opencode/opencode.json");
+        std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        // The deprecated shape: servers listed directly under "mcp".
+        std::fs::write(
+            &cfg,
+            r#"{"mcp":{"other":{"type":"local","command":["x"]},"loom":{"type":"local","command":["old"]}},"model":"a/model"}"#,
+        )
+        .unwrap();
+        setup(&env, "opencode", &cmd()).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(v["model"], "a/model");
+        assert_eq!(v["mcp"]["other"]["command"][0], "x", "the other server stays");
+        assert_eq!(v["mcp"]["loom"]["command"][1], "mcp");
+        assert!(v["mcp"].get("servers").is_none(), "the shapes aren't mixed: {v}");
+        assert!(list(&env).iter().find(|a| a.id == "opencode").unwrap().mcp);
+        remove(&env, "opencode").unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert!(v["mcp"].get("loom").is_none(), "{v}");
+        assert_eq!(v["mcp"]["other"]["command"][0], "x");
+    }
+
+    #[test]
+    fn opencode_gets_the_current_shape_in_a_new_config() {
+        let t = tempfile::tempdir().unwrap();
+        let env = AgentEnv::sandbox(t.path());
+        setup(&env, "opencode", &cmd()).unwrap();
+        let v: Value =
+            serde_json::from_str(&std::fs::read_to_string(env.home.join(".config/opencode/opencode.json")).unwrap())
+                .unwrap();
+        assert_eq!(v["mcp"]["servers"]["loom"]["command"][1], "mcp");
+        // A config that already uses the current shape keeps it.
+        let cfg = env.home.join(".config/opencode/opencode.json");
+        std::fs::write(
+            &cfg,
+            r#"{"mcp":{"servers":{"ai-memory":{"type":"remote","url":"http://x"}},"timeout":{"startup":1}}}"#,
+        )
+        .unwrap();
+        setup(&env, "opencode", &cmd()).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(v["mcp"]["servers"]["loom"]["command"][1], "mcp");
+        assert_eq!(v["mcp"]["servers"]["ai-memory"]["url"], "http://x");
+        assert_eq!(v["mcp"]["timeout"]["startup"], 1);
+    }
+
+    #[test]
+    fn agy_is_told_apart_from_gemini() {
+        let t = tempfile::tempdir().unwrap();
+        let env = AgentEnv::sandbox(t.path());
+        // Gemini CLI alone doesn't make Antigravity installed.
+        std::fs::create_dir_all(env.home.join(".gemini")).unwrap();
+        let ids = installed_ids(&env);
+        assert!(ids.contains(&"gemini"), "{ids:?}");
+        assert!(!ids.contains(&"agy"), "{ids:?}");
+        std::fs::create_dir_all(env.home.join(".gemini/antigravity-cli")).unwrap();
+        assert!(installed_ids(&env).contains(&"agy"));
     }
 
     #[test]
@@ -881,6 +1050,17 @@ mod tests {
         remove(&env, "claude-code").unwrap();
         assert!(!env.home.join(".claude/skills/loom").exists());
         assert!(!list(&env).iter().find(|a| a.id == "claude-code").unwrap().mcp);
+    }
+
+    #[test]
+    fn grok_in_wsl_starts_loom_through_interop() {
+        let t = tempfile::tempdir().unwrap();
+        let env = wsl_env(t.path());
+        setup(&env, "grok", &cmd()).unwrap();
+        let grok = std::fs::read_to_string(env.home.join(".grok/config.toml")).unwrap();
+        assert!(grok.contains("/mnt/c/Program Files/Loom/loom.exe"), "{grok}");
+        assert!(grok.contains("--home"), "the library folder can't cross into a Windows program: {grok}");
+        assert!(env.home.join(".grok/skills/loom/SKILL.md").is_file());
     }
 
     #[test]

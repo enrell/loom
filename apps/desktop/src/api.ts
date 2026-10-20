@@ -28,7 +28,7 @@ export interface Settings { nexus_api_key_set: boolean; nexus_session_set: boole
 export interface NexusUser { name: string; is_premium: boolean; is_supporter: boolean }
 export interface NexusStatus { mode: "api-key" | "session" | "none"; api_key: boolean; session: boolean; user?: NexusUser; problem?: string }
 export interface SessionCapture { cookies: number; names: string[]; has_session: boolean; has_cf: boolean; changed?: boolean }
-export interface Agent { id: string; name: string; installed: boolean; mcp: boolean; skill: boolean | null; config_path: string; homepage: string; install: string }
+export interface Agent { id: string; name: string; location: string; installed: boolean; mcp: boolean; skill: boolean | null; config_path: string; homepage: string; install: string }
 export interface NexusModSummary {
   mod_id: number; name: string; version?: string; author?: string; summary?: string; downloads: number; endorsements: number;
   adult: boolean; updated_at?: string; category?: string; thumbnail?: string; picture?: string; url: string;
@@ -38,7 +38,7 @@ export interface NexusDetails extends NexusModSummary { description: string; tag
 export interface NexusFile { file_id: number; uid: string; name: string; version?: string; category: string; file_name: string; size?: number; uploaded: number; downloads: number; primary: boolean; description?: string }
 export interface NexusSearch { total: number; mods: NexusModSummary[] }
 export interface NexusModPage { game: string; domain: string; mod_info: NexusDetails; files: NexusFile[] }
-export interface AgentResult { id: string; ok: boolean; error?: string; report?: { config_path: string; skill_path?: string; via_cli: boolean; backup?: string } }
+export interface AgentResult { id: string; location: string; ok: boolean; error?: string; report?: { config_path: string; skill_path?: string; via_cli: boolean; backup?: string } }
 
 export const api = {
   library: () => invoke<Library>("library"),
@@ -75,8 +75,8 @@ export const api = {
   nexusSessionClear: () => invoke("nexus_session_clear"),
   uaPing: (userAgent: string) => invoke("ua_ping", { userAgent }),
   agentsList: () => invoke<Agent[]>("agents_list"),
-  agentsSetup: (ids: string[]) => invoke<AgentResult[]>("agents_setup", { ids }),
-  agentsRemove: (id: string) => invoke("agents_remove", { id }),
+  agentsSetup: (ids: string[], location?: string) => invoke<AgentResult[]>("agents_setup", { ids, location: location ?? null }),
+  agentsRemove: (id: string, location?: string) => invoke("agents_remove", { id, location: location ?? null }),
   agentsExportSkill: (dir: string) => invoke<string>("agents_export_skill", { dir }),
   agentsWizardSeen: () => invoke("agents_wizard_seen"),
   nxmDownload: (url: string) => invoke("nxm_download", { url }),
