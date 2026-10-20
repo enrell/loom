@@ -21,6 +21,10 @@ use crate::fsx;
 /// The Loom skill, shared by every agent that reads skills.
 pub const SKILL: &str = include_str!("../assets/skill/SKILL.md");
 
+/// The rules that only apply inside WSL, where the paths and the programs
+/// differ. They replace the `{{WSL}}` mark in [`SKILL`].
+const WSL_RULES: &str = include_str!("../assets/skill/wsl.md");
+
 /// Every file of the skill folder, relative to `<skills>/loom/`.
 const SKILL_FILES: &[(&str, &str)] = &[
     ("SKILL.md", SKILL),
@@ -34,20 +38,46 @@ const SKILL_FILES: &[(&str, &str)] = &[
     ("references/other-modifications.md", include_str!("../assets/skill/references/other-modifications.md")),
 ];
 
-/// Writes the skill folder into `dir` (replacing what was there) and returns `SKILL.md`'s path.
-fn write_skill(dir: &Path) -> Result<PathBuf> {
+/// The files that only a WSL agent gets.
+const WSL_SKILL_FILES: &[(&str, &str)] = &[("references/wsl.md", include_str!("../assets/skill/references/wsl.md"))];
+
+/// Writes the skill folder into `dir` (replacing what was there) and returns
+/// `SKILL.md`'s path. Inside WSL the skill says so: the paths, the programs
+/// and what needs the Windows side are different there.
+fn write_skill(dir: &Path, wsl: bool) -> Result<PathBuf> {
     if dir.is_dir() {
         std::fs::remove_dir_all(dir).ctx(|| format!("replacing {}", dir.display()))?;
     }
-    for (rel, text) in SKILL_FILES {
+    let text = if wsl { SKILL.replace("{{WSL}}", WSL_RULES) } else { SKILL.replace("{{WSL}}", "") };
+    for (rel, body) in SKILL_FILES {
+        let body = if *rel == "SKILL.md" { text.as_str() } else { *body };
         let p = dir.join(rel);
-        fsx::write_atomic(&p, text.as_bytes()).ctx(|| format!("writing {}", p.display()))?;
+        fsx::write_atomic(&p, body.as_bytes()).ctx(|| format!("writing {}", p.display()))?;
+    }
+    if wsl {
+        for (rel, body) in WSL_SKILL_FILES {
+            let p = dir.join(rel);
+            fsx::write_atomic(&p, body.as_bytes()).ctx(|| format!("writing {}", p.display()))?;
+        }
     }
     Ok(dir.join("SKILL.md"))
 }
 
 /// MCP server name in agents' configs.
 pub const SERVER: &str = "loom";
+
+/// The program that serves MCP here. Inside WSL that is the Windows build,
+/// when it is installed: it is the one that can start the game (the virtual
+/// file system is a Windows driver). Otherwise it is the running program.
+pub fn mcp_exe(running: &Path) -> PathBuf {
+    if crate::wsl::inside()
+        && let Some(win) = std::env::var_os("PATH")
+            .and_then(|p| std::env::split_paths(&p).map(|d| d.join("loom.exe")).find(|p| p.is_file()))
+    {
+        return win;
+    }
+    running.to_path_buf()
+}
 
 /// Where agents keep their files: one environment per place agents run (this
 /// machine, and each WSL distribution on Windows).
@@ -67,6 +97,9 @@ pub struct AgentEnv {
     pub path: Vec<PathBuf>,
     /// Run external programs (an agent's own CLI, `wsl.exe`); off in tests.
     pub use_cli: bool,
+    /// This place is inside a WSL distribution: the Linux program running in
+    /// one, rather than a distribution seen from Windows.
+    pub inside_wsl: bool,
 }
 
 impl AgentEnv {
@@ -75,6 +108,8 @@ impl AgentEnv {
         let label = match std::env::consts::OS {
             "windows" => "Windows",
             "macos" => "macOS",
+            // A Linux program inside WSL is really on the Windows PC.
+            _ if crate::wsl::inside() => "WSL",
             _ => "Linux",
         };
         Self {
@@ -84,6 +119,7 @@ impl AgentEnv {
             appdata: dirs::data_dir().unwrap_or_default(),
             path: std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default(),
             use_cli: true,
+            inside_wsl: crate::wsl::inside(),
         }
     }
 
@@ -96,6 +132,7 @@ impl AgentEnv {
             appdata: root.join("appdata"),
             path: vec![root.join("bin")],
             use_cli: false,
+            inside_wsl: false,
         }
     }
 
@@ -108,6 +145,7 @@ impl AgentEnv {
             appdata: PathBuf::new(),
             path: Vec::new(),
             use_cli,
+            inside_wsl: true,
         }
     }
 
@@ -162,6 +200,12 @@ impl AgentEnv {
         None
     }
 
+    /// Whether this place is inside WSL: a distribution seen from Windows, or
+    /// the Linux program running inside one.
+    pub fn is_wsl(&self) -> bool {
+        self.wsl.is_some() || self.inside_wsl
+    }
+
     /// Whether `name` matches this place: `windows`, `wsl` (any distro) or a
     /// distribution's name. Case-insensitive.
     pub fn is_called(&self, name: &str) -> bool {
@@ -178,17 +222,30 @@ impl AgentEnv {
     /// and the library folder, which can't travel in an environment variable,
     /// becomes `--home`.
     fn adapt(&self, mcp: &McpCommand) -> McpCommand {
-        let Some(distro) = &self.wsl else { return mcp.clone() };
+        if !self.is_wsl() {
+            return mcp.clone();
+        }
+        let win = mcp.command.display().to_string();
+        // A Windows program needs a Windows path for the library; a Linux one
+        // needs a Linux path.
+        let windows_program = win.to_ascii_lowercase().ends_with(".exe");
         let mut args = Vec::new();
         for (k, v) in &mcp.env {
             if k == "LOOM_HOME" {
-                args.extend(["--home".to_owned(), v.clone()]);
+                let v = if windows_program {
+                    crate::wsl::to_windows(Path::new(v)).display().to_string()
+                } else {
+                    v.clone()
+                };
+                args.extend(["--home".to_owned(), v]);
             }
         }
         args.extend(mcp.args.iter().cloned());
         let env = mcp.env.iter().filter(|(k, _)| k != "LOOM_HOME").cloned().collect();
-        let win = mcp.command.display().to_string();
-        let command = if self.use_cli { wsl_path(distro, &win) } else { None }.unwrap_or_else(|| mnt_path(&win)).into();
+        let command = match &self.wsl {
+            Some(distro) if self.use_cli => wsl_path(distro, &win).unwrap_or_else(|| mnt_path(&win)).into(),
+            _ => mnt_path(&win).into(),
+        };
         McpCommand { command, args, env }
     }
 }
@@ -238,6 +295,7 @@ fn wsl_which(_distro: &str, _name: &str) -> Option<String> {
 
 /// What `wsl.exe` prints: UTF-16 for its own messages and lists, bytes of the
 /// Linux program for `--exec`.
+#[cfg(any(windows, test))]
 fn decode_wsl(bytes: &[u8]) -> String {
     if bytes.len() >= 2 && bytes.contains(&0) {
         let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
@@ -642,7 +700,7 @@ pub fn setup(env: &AgentEnv, id: &str, mcp: &McpCommand) -> Result<SetupReport> 
     }
     let skill = skill_path(env, s);
     if let Some(dir) = skill.as_deref().and_then(Path::parent) {
-        write_skill(dir)?;
+        write_skill(dir, env.is_wsl())?;
     }
     Ok(SetupReport { location: env.label.clone(), id: s.id, config_path: config, skill_path: skill, via_cli, backup })
 }
@@ -690,8 +748,9 @@ pub fn remove(env: &AgentEnv, id: &str) -> Result<()> {
 
 /// Writes the Loom skill folder (`<dir>/loom/SKILL.md` and `references/`) for
 /// agents Loom doesn't configure itself (e.g. to upload to Claude Desktop).
-pub fn export_skill(dir: &Path) -> Result<PathBuf> {
-    write_skill(&dir.join(SERVER))
+/// Inside WSL the skill says so.
+pub fn export_skill(dir: &Path, wsl: bool) -> Result<PathBuf> {
+    write_skill(&dir.join(SERVER), wsl)
 }
 
 // ---------------------------------------------------------------- formats
@@ -1158,8 +1217,27 @@ mod tests {
             assert!(!text.trim().is_empty(), "{rel} is empty");
         }
         let t = tempfile::tempdir().unwrap();
-        let p = export_skill(t.path()).unwrap();
+        let p = export_skill(t.path(), false).unwrap();
         assert!(p.is_file() && p.parent().unwrap().join("references/mods.md").is_file());
+    }
+
+    #[test]
+    fn the_wsl_skill_says_so() {
+        let t = tempfile::tempdir().unwrap();
+        // The Windows skill knows nothing about WSL.
+        let win = export_skill(&t.path().join("win"), false).unwrap();
+        let text = std::fs::read_to_string(&win).unwrap();
+        assert!(!text.contains("WSL"), "{text}");
+        assert!(!text.contains("{{WSL}}"), "the mark is replaced: {text}");
+        assert!(!win.parent().unwrap().join("references/wsl.md").exists());
+
+        // The WSL one explains the paths and the Windows side.
+        let wsl = export_skill(&t.path().join("wsl"), true).unwrap();
+        let text = std::fs::read_to_string(&wsl).unwrap();
+        assert!(text.contains("inside WSL"), "{text}");
+        assert!(text.contains("wslpath"), "{text}");
+        assert!(wsl.parent().unwrap().join("references/wsl.md").is_file());
+        assert!(text.contains("references/wsl.md"), "the skill points to it");
     }
 
     // ------------------------------------------------------------ WSL
@@ -1202,8 +1280,11 @@ mod tests {
         assert!(wsl.is_called("wsl") && wsl.is_called("ubuntu") && wsl.is_called("WSL: Ubuntu"));
         assert!(!wsl.is_called("windows") && !wsl.is_called("arch"));
         let here = AgentEnv::system();
-        assert!(!here.is_called("wsl") && !here.is_called("ubuntu"));
+        assert!(!here.is_called("ubuntu"), "a distribution is not this machine");
         assert!(here.is_called(&here.label));
+        if !crate::wsl::inside() {
+            assert!(!here.is_called("wsl"));
+        }
     }
 
     #[test]

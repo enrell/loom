@@ -347,7 +347,9 @@ async fn agents_remove(id: String, location: Option<String>) -> Res<()> {
 
 #[tauri::command]
 async fn agents_export_skill(dir: String) -> Res<String> {
-    loom_core::agents::export_skill(std::path::Path::new(&dir)).map(|p| p.display().to_string()).map_err(s)
+    loom_core::agents::export_skill(std::path::Path::new(&dir), false)
+        .map(|p| p.display().to_string())
+        .map_err(s)
 }
 
 #[tauri::command]

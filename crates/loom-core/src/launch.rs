@@ -16,6 +16,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(windows)]
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -238,6 +239,8 @@ impl Game {
         Ok(out)
     }
 
+    /// Where the mods are projected while the game runs (Windows only).
+    #[cfg(windows)]
     fn mountpoint(&self) -> PathBuf {
         self.library_dir().join("view")
     }
@@ -320,6 +323,7 @@ impl Game {
         _upper: &Path,
         _timeout: Option<Duration>,
     ) -> Result<Ran> {
+        let _ = self;
         Err(Error::Vfs("mount mode needs Windows with WinFsp".into()))
     }
 

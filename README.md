@@ -110,7 +110,8 @@ touching the game folder. `SKILL.md` is a short entry point; the agent reads
 task needs it. Sources: [`crates/loom-core/assets/skill`](crates/loom-core/assets/skill).
 Agents inside WSL are configured from Windows (`--in wsl`, or automatically with `--all`):
 Loom writes into the distro's home and starts as `/mnt/c/.../loom.exe mcp` through WSL's interop, so
-it works with the Windows Loom library. Re-run `loom agents setup` after updating Loom to refresh the installed copy.
+it works with the Windows Loom library. They get a skill of their own, which says they are in
+WSL and what needs the Windows side. Re-run `loom agents setup` after updating Loom to refresh the installed copy.
 
 Any other MCP client can run `loom mcp` (or `loom-desktop.exe mcp`) on stdio.
 
@@ -145,6 +146,25 @@ to the previous handler). `-CliOnly` / `--cli-only` skips the desktop app, and
 desktop app needs WebKitGTK
 ([Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#linux)), and
 launching games is still Windows-only.
+
+### Inside WSL
+
+The CLI is the same program on both sides, so WSL gets a Linux build of it:
+
+```
+scripts/install.sh --cli-only --agents    # from the checkout, inside WSL
+```
+
+It reads the library of the Windows Loom (`/mnt/c/Users/…/AppData/Local/Loom`),
+so both see the same games and mods, and it translates the game's folder into
+a Linux path (`/mnt/c/GOG Games/…`). `--own-library` keeps a library of its own
+instead. The AI agents in WSL are configured by the Windows Loom as well, and
+get a skill that says they are in WSL: paths are Windows ones there, the game
+is started by `loom.exe` (the virtual file system is a Windows driver), and
+`references/wsl.md` explains the details.
+
+Building the Linux CLI needs a C toolchain (`cmake`, `make`, `clang`), because
+the Nexus client links BoringSSL.
 
 Headless UI work: `npm run build:mock` serves the UI with recorded data, and
 `python scripts/ui-shots.py` screenshots every screen with headless Edge.

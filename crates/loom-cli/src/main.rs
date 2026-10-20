@@ -1162,7 +1162,7 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                     }
                     let exe = std::env::current_exe()
                         .map_err(|e| Error::Io { context: "finding loom.exe".into(), source: e })?;
-                    let mcp = McpCommand::for_exe(exe, loom.home());
+                    let mcp = McpCommand::for_exe(agents::mcp_exe(&exe), loom.home());
                     let mut reports = Vec::new();
                     let mut lines = Vec::new();
                     for env in agents::environments(location.as_deref())? {
@@ -1218,7 +1218,7 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                     )
                 }
                 AgentsCmd::Skill { dir } => {
-                    let p = agents::export_skill(&dir)?;
+                    let p = agents::export_skill(&dir, loom_core::wsl::inside())?;
                     Out::new(json!({ "path": p }), format!("wrote {}", p.display()))
                 }
             }

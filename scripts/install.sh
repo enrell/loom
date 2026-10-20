@@ -6,10 +6,12 @@
 #   scripts/install.sh --update      git pull loom and openvfs, then rebuild if anything changed
 #   scripts/install.sh --nxm         also make Loom the nxm:// handler (Nexus "Mod Manager Download")
 #   scripts/install.sh --cli-only    skip the desktop app (no Node.js / WebKitGTK needed)
+#   scripts/install.sh --agents      also connect the AI agents installed here
 #   scripts/install.sh --uninstall
 #
 # Other options: --prefix DIR (default ~/.local), --force, --debug-build,
-# --no-integration (just build + copy; no launcher entry, icons or nxm://).
+# --no-integration (just build + copy; no launcher entry, icons or nxm://),
+# --own-library (in WSL: use a library of your own instead of the Windows one).
 #
 # Installs:
 #   $PREFIX/bin/loom                                  the CLI (also `loom mcp`)
@@ -18,17 +20,19 @@
 #   $PREFIX/share/icons/hicolor/*/apps/dev.loom.app.png
 #   $PREFIX/share/loom/                               install info + a copy of this script
 #
-# Note: launching games goes through openvfs's Windows backends (WinFsp mount or
-# hook); on Linux Loom manages libraries, mods, profiles and load order.
+# Inside WSL the CLI is the Linux build of the same program. It reads the
+# library of the Windows Loom by default (so both see the same mods) and
+# answers with Linux paths; starting the game still needs the Windows side
+# (WinFsp), which `loom.exe` does.
 set -euo pipefail
 
 APP_ID=dev.loom.app
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OPENVFS="$(dirname "$REPO")/openvfs"
 PREFIX="${HOME}/.local"
-UPDATE=0 UNINSTALL=0 FORCE=0 CLI_ONLY=0 NXM=0 DEBUG_BUILD=0 INTEGRATION=1
+UPDATE=0 UNINSTALL=0 FORCE=0 CLI_ONLY=0 NXM=0 DEBUG_BUILD=0 INTEGRATION=1 AGENTS=0 OWN_LIBRARY=0
 
-usage() { sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --update) UPDATE=1 ;;
@@ -36,6 +40,8 @@ while [ $# -gt 0 ]; do
         --force) FORCE=1 ;;
         --cli-only) CLI_ONLY=1 ;;
         --nxm) NXM=1 ;;
+        --agents) AGENTS=1 ;;
+        --own-library) OWN_LIBRARY=1 ;;
         --debug-build) DEBUG_BUILD=1 ;;
         --no-integration) INTEGRATION=0 ;;
         --prefix) PREFIX="${2:?--prefix needs a directory}"; shift ;;
@@ -145,8 +151,20 @@ fi
 cargo_profile=(--release); [ "$DEBUG_BUILD" = 1 ] && cargo_profile=()
 target_dir() { if [ -n "${CARGO_TARGET_DIR:-}" ]; then echo "$CARGO_TARGET_DIR/$PROFILE"; else echo "$1/target/$PROFILE"; fi; }
 
-step 'Building loom (CLI)'
-(cd "$REPO" && cargo build -p loom-cli "${cargo_profile[@]}")
+VERSION="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$REPO/apps/desktop/src-tauri/tauri.conf.json" | head -n1)"
+
+# The published Linux build, when there is one for this version: no compiler
+# needed. Otherwise build it here.
+step 'Getting the loom CLI'
+mkdir -p "$PREFIX/share/loom"
+if [ "$FORCE" = 0 ] && [ "$DEBUG_BUILD" = 0 ] && have curl &&
+    curl -fsSL "https://github.com/enrell/loom/releases/download/v${VERSION}/loom-linux-x86_64" \
+        -o "$PREFIX/share/loom/loom.download" 2>/dev/null && [ -s "$PREFIX/share/loom/loom.download" ]; then
+    note "downloaded the Linux build of Loom $VERSION"
+    install -m 755 "$PREFIX/share/loom/loom.download" "$PREFIX/share/loom/loom-linux"
+else
+    (cd "$REPO" && cargo build -p loom-cli "${cargo_profile[@]}")
+fi
 
 if [ "$CLI_ONLY" = 0 ]; then
     desktop="$REPO/apps/desktop"
@@ -170,13 +188,18 @@ put() {
     [ -f "$1" ] || die "build output missing: $1"
     install -m 755 "$1" "$2.new" && mv -f "$2.new" "$2"
 }
-put "$(target_dir "$REPO")/loom" "$BIN/loom"
+# The CLI itself: the published build when there was one, the local build
+# otherwise.
+if [ -f "$DATA/loom-linux" ]; then
+    put "$DATA/loom-linux" "$BIN/loom"
+else
+    put "$(target_dir "$REPO")/loom" "$BIN/loom"
+fi
 if [ "$CLI_ONLY" = 0 ]; then
     put "$(target_dir "$REPO/apps/desktop/src-tauri")/loom-desktop" "$BIN/loom-desktop"
 fi
 [ "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" = "$DATA" ] || install -m 755 "${BASH_SOURCE[0]}" "$DATA/install.sh"
 
-VERSION="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$REPO/apps/desktop/src-tauri/tauri.conf.json" | head -n1)"
 cat >"$INFO" <<EOF
 version=$VERSION
 loom=$LOOM_COMMIT
@@ -185,6 +208,48 @@ profile=$PROFILE
 source=$REPO
 installed=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
+
+# ---------------------------------------------------------------- WSL
+
+# Inside WSL this is the Linux build of the same program. It reads the
+# library of the Windows Loom, so both see the same games and mods, and it
+# answers with Linux paths.
+in_wsl() {
+    [ -n "${WSL_DISTRO_NAME:-}" ] && return 0
+    grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null
+}
+
+WINDOWS_LIB=""
+if in_wsl && [ "$OWN_LIBRARY" = 0 ]; then
+    for d in /mnt/*/Users/*/AppData/Local/Loom; do
+        if [ -d "$d" ]; then
+            WINDOWS_LIB="$d"
+            break
+        fi
+    done
+    if [ -z "$WINDOWS_LIB" ]; then
+        note 'no Windows Loom library found; this Loom keeps one of its own'
+    fi
+fi
+
+if [ -n "$WINDOWS_LIB" ]; then
+    step "Using the Windows library ($WINDOWS_LIB)"
+    if [ ! -f "$DATA/loom-linux" ]; then
+        put "$(target_dir "$REPO")/loom" "$DATA/loom-linux"
+    fi
+    cat >"$BIN/loom.new" <<EOF
+#!/bin/sh
+# Loom inside WSL: the same library as the Windows Loom, so both see the same
+# games and mods. Paths in and out are Linux ones; the Windows build
+# (loom.exe) does the parts that need Windows.
+LOOM_HOME="$WINDOWS_LIB"
+export LOOM_HOME
+exec "$DATA/loom-linux" "\$@"
+EOF
+    chmod 755 "$BIN/loom.new"
+    mv -f "$BIN/loom.new" "$BIN/loom"
+    note 'the Windows build is still what starts the game (loom.exe)'
+fi
 
 # ---------------------------------------------------------------- integration
 
@@ -228,6 +293,13 @@ EOF
     fi
 elif [ "$INTEGRATION" = 1 ] && [ "$NXM" = 1 ]; then
     note 'skipped --nxm: the desktop app is not installed'
+fi
+
+# ---------------------------------------------------------------- agents
+
+if [ "$AGENTS" = 1 ]; then
+    step 'Connecting the AI agents installed here'
+    "$BIN/loom" agents setup --all || note 'some agents could not be connected; see `loom agents list`'
 fi
 
 printf '\033[32mLoom %s (%s) installed.\033[0m\n' "$VERSION" "${LOOM_COMMIT:0:7}"

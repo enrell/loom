@@ -29,6 +29,7 @@ pub mod runtime;
 #[cfg(test)]
 mod testutil;
 pub mod tools;
+pub mod wsl;
 
 pub use error::{Error, Result};
 pub use library::{Game, Instance, Loom};

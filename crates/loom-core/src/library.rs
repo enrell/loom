@@ -27,6 +27,28 @@ pub struct Instance {
     pub profile: String,
 }
 
+impl Instance {
+    /// The game folder as this program sees it. A library shared with Windows
+    /// holds Windows paths; inside WSL they are on a mounted drive.
+    fn local(&self) -> Instance {
+        let mut i = self.clone();
+        if crate::wsl::inside() {
+            i.path = crate::wsl::to_linux(&i.path);
+        }
+        i
+    }
+
+    /// The game folder as it is stored: a Windows path when the library is
+    /// shared with Windows.
+    fn stored(&self) -> Instance {
+        let mut i = self.clone();
+        if crate::wsl::inside() {
+            i.path = crate::wsl::to_windows(&i.path);
+        }
+        i
+    }
+}
+
 /// The Loom library.
 #[derive(Debug, Clone)]
 pub struct Loom {
@@ -40,7 +62,11 @@ impl Loom {
     pub fn open(home: impl Into<PathBuf>) -> Result<Self> {
         let home = home.into();
         std::fs::create_dir_all(home.join("games")).ctx(|| format!("creating {}", home.display()))?;
-        let config = Config::load(&home.join("config.toml"))?;
+        let mut config = Config::load(&home.join("config.toml"))?;
+        if crate::wsl::inside() {
+            config.openvfs_dir = config.openvfs_dir.map(|p| crate::wsl::to_linux(&p));
+            config.tool_paths = config.tool_paths.iter().map(|p| crate::wsl::to_linux(p)).collect();
+        }
         let plugins = Store::new(&home);
         Ok(Self { home, config, plugins })
     }
@@ -55,7 +81,12 @@ impl Loom {
     }
 
     pub fn save_config(&self) -> Result<()> {
-        self.config.save(&self.home.join("config.toml"))
+        let mut config = self.config.clone();
+        if crate::wsl::inside() {
+            config.openvfs_dir = config.openvfs_dir.map(|p| crate::wsl::to_windows(&p));
+            config.tool_paths = config.tool_paths.iter().map(|p| crate::wsl::to_windows(p)).collect();
+        }
+        config.save(&self.home.join("config.toml"))
     }
 
     fn game_dir(&self, id: &str) -> PathBuf {
@@ -85,7 +116,7 @@ impl Loom {
         let instance: Instance =
             toml::from_str(&text).map_err(|e| Error::BadFile { path: path.clone(), message: e.to_string() })?;
         let plugin = self.plugins.for_game(id)?;
-        Ok(Game { dir, instance, plugin, loom: self.clone() })
+        Ok(Game { dir, instance: instance.local(), plugin, loom: self.clone() })
     }
 
     /// Sets up a game from an installed plugin. Without `path`, the game is
@@ -120,7 +151,7 @@ impl Loom {
             std::fs::create_dir_all(dir.join(sub)).ctx(|| format!("creating {}", dir.display()))?;
         }
         let instance = Instance { game: id.into(), path, profile: "default".into() };
-        write_toml(&instance_path, &instance)?;
+        write_toml(&instance_path, &instance.stored())?;
         let game = Game { dir, instance, plugin, loom: self.clone() };
         if !game.profile_dir("default").exists() {
             Profile::default().save(&game.profile_dir("default"))?;
