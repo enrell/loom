@@ -32,7 +32,10 @@ param(
     # Name of the Start menu entry and the Apps & features key (tests use another).
     [string]$Id = 'Loom',
     # Leave PATH, Start menu, Apps & features and nxm:// alone (just build + copy).
-    [switch]$NoIntegration
+    [switch]$NoIntegration,
+    # Install the binaries already in target/release instead of building them
+    # here. Use it when they were cross-compiled from WSL.
+    [switch]$NoBuild
 )
 
 $ErrorActionPreference = 'Stop'
@@ -168,8 +171,10 @@ if ($Uninstall) { Uninstall-Loom; return }
 # ---------------------------------------------------------------- sources
 
 Need git 'Install Git: winget install Git.Git'
-Need cargo 'Install Rust: winget install Rustlang.Rustup'
-if (-not $CliOnly) { Need npm 'Install Node.js (winget install OpenJS.NodeJS.LTS), or pass -CliOnly' }
+if (-not $NoBuild) {
+    Need cargo 'Install Rust: winget install Rustlang.Rustup'
+    if (-not $CliOnly) { Need npm 'Install Node.js (winget install OpenJS.NodeJS.LTS), or pass -CliOnly' }
+}
 
 if (-not (Test-Path (Join-Path $OpenVfs 'Cargo.toml'))) {
     Step "Cloning openvfs next to loom ($OpenVfs)"
@@ -195,6 +200,8 @@ if ($Update -and -not $Force -and $installed -and
 
 # ---------------------------------------------------------------- build
 
+if (-not $NoBuild) {
+
 $cargoProfile = if ($DebugBuild) { @() } else { @('--release') }
 
 Step 'Building loom (CLI)'
@@ -215,6 +222,10 @@ if (-not $CliOnly) {
     $tauriArgs = @('tauri', 'build', '--no-bundle')
     if ($DebugBuild) { $tauriArgs += '--debug' }
     Run npx $tauriArgs $desktop
+}
+
+} else {
+    Step 'Skipping the build (-NoBuild): installing target/release as it is'
 }
 
 # ---------------------------------------------------------------- install

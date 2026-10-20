@@ -30,6 +30,16 @@ uninstall:
 
 # --- develop ---------------------------------------------------------------
 
+# Cross-compile the Windows binaries from WSL (needs cargo-xwin, ninja, clang)
+# and stage them where install.ps1 looks, so `just install-windows` can put
+# them on Windows.
+build-windows:
+    ./scripts/build-windows.sh
+
+# Cross-compile for Windows and install on Windows
+install-windows:
+    ./scripts/build-windows.sh --install
+
 # The desktop app with hot reload
 dev:
     cd {{desktop}}; npx tauri dev

@@ -1,6 +1,7 @@
 /target/
 node_modules/
 dist/
+/.xwin-cache
 *.log
 .DS_Store
 Thumbs.db
