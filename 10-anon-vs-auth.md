@@ -113,4 +113,4 @@ requests when mixing with public data.
 | Endorse/track/download-state of the user | Yes (apikey or cookie) |
 | User's collections/profile/preferences | Yes |
 | Any mutation | Yes (except the createCollection gap above — untested end-to-end) |
-| Actual file download (`www/api/files/*/download`) | **No** — verified manual download fully logged-out + cookies cleared. CF gate on `www` = TLS fingerprint — `wreq Emulation::Chrome146` + replayed cookies passes (Node fails). **Headless pipeline proven**: `nexusmods_session` + wreq → `?nmm=1` → nxm key → v1 `download_link` → CDN bytes without auth (see docs/06). |
+| Actual file download (`www/api/files/*/download`) | **Yes** — conta free serve. Re-teste 2026-10-17 (Edge stock, deslogado): `Slow download` → login (`users.nexusmods.com`), `?nmm=1` → `download-url=""`, manual → `#ERROR`. O CF do `www` é gate adicional (TLS fingerprint): `wreq` Chrome/Edge + cookies de browser stock replayam (Node falha; CloakBrowser não). **Headless pipeline proven**: `nexusmods_session` + wreq → `?nmm=1` → nxm key → v1 `download_link` → CDN bytes (ver docs/06). |

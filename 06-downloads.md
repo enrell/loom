@@ -70,35 +70,53 @@ Atributos observados:
 
 | Fluxo | Entrada | Resultado |
 |---|---|---|
-| Manual (browser) | `/api/files/{uid}/download` | 302 → página com `<mod-file-download>` → countdown → worker baixa do CDN |
-| Vortex/NMM | `/api/files/{uid}/download?nmm=1` | resposta dispara `nxm://` (protocolo registrado pelo manager) |
+| Manual (browser) | `Manual download` (link `?tab=files&file_id=…`) | modal Fast/Slow; `Slow download` → conta obrigatória (anônimo → login); free logado → countdown/ad em `users.nexusmods.com` |
+| Vortex/NMM | `Mod manager download` (`?tab=files&file_id=…&nmm=1`) | página monta `<mod-file-download is-nmm-download=true>` com `download-url="nxm://…"` (**sessão**) ou `""` (anônimo) |
 | Premium + apikey | `GET /v1/games/{game}/mods/{modId}/files/{fileId}/download_link.json` | JSON com URLs CDN assinadas (API pública v1; **requer Premium**) |
 | **nxm key (verificado)** | `?nmm=1` + sessão → HTML com `nxm://{domain}/mods/{modId}/files/{fileId}?key={K}&expires={E}&user_id={U}` | trocar na v1 abaixo |
 | Coleções | `CollectionRevision.downloadLink` (GraphQL) | link direto da revisão |
 
-## Autenticação: **não é necessária**
+## Autenticação: **necessária** (re-teste 2026-10-17)
 
-Correção de entendimento (teste manual 2026-10-11, conta deslogada + cookies
-limpos): **o download manual funciona 100% anônimo**. O que o fluxo exige não é
-login, é **passar no Cloudflare do host `www`**:
+> **Correção** — a versão anterior deste doc (2026-10-11) afirmava "download manual
+> funciona 100% anônimo". Re-tested em **2026-10-17** com Edge stock (155) em perfil
+> descartável, 100% deslogado (`tools/edge-anon/edge-slow.mjs`): **anônimo NÃO baixa**.
+> O teste de 2026-10-11 provavelmente rodou num perfil com sessão residual.
 
-- O site não checa conta para downloads manuais — usuário free **e anônimo**
-  baixam (diferença: `download-speed` + `timeout-seconds` no countdown).
-- O 403 que clientes não-browser (Node `fetch`) recebem é **bot-detection
-  Cloudflare**, não auth wall. Um browser real resolve o challenge
-  transparentemente e recebe `cf_clearance` — nenhum cookie de conta entra
-  em jogo.
-- Cookies de sessão **só afetam**: velocidade (`download-speed: standard|premium`),
-  o countdown (`timeout-seconds`), e o tracking `viewerDownloaded`.
+Evidência (2026-10-17):
+
+- **Manual anônimo**: `Manual download` → modal → `Slow download` → redirect para
+  `users.nexusmods.com/?redirect_url=…` → página **"You need to log in before
+  continuing"** (form de login).
+- **`?nmm=1` anônimo**: `<mod-file-download>` monta com `download-url=""` — a key
+  nxm assinada não é gerada sem sessão.
+- **`/api/files/{uid}/download` anônimo**: elemento monta com
+  `#ERROR-download-location-not-found` (`download-speed=reduced`, `timeout-seconds=5`).
+
+O que o site checa é **conta** (free serve). O Cloudflare do host `www` é um gate
+*adicional* (bot detection) que um browser real resolve transparentemente — mas não
+substitui a sessão. Caminhos de download válidos para um manager local:
+
+- **Premium + apikey** (v1 `download_link.json`) — headless, sem browser. Sem os
+  parâmetros do link, a v1 fica Premium-only: supporter/free recebem 403.
+- **Conta free/supporter/premium + sessão** (fluxo `?nmm=1` → `nxm://` → troca em
+  `api.nexusmods.com/v1/.../download_link?key=&expires=`) — pipeline verificado
+  **e executado live** (2026-10-19, SkyUI 6.11, `via=session` no Loom); a troca v1
+  aceitou `apikey`+`key+expires` para conta supporter.
+
+Metadata (GraphQL v2) continua 100% anônima; o gate é só na hora de baixar.
 
 ## Observações de RE
 
 - Navegar para `/api/files/{uid}/download` **sem a flag correta** pode cair no
   challenge Cloudflare ("Um momento…") em clientes detectados como bot.
-- Na nossa sessão automatizada, `download-url` veio `#ERROR-download-location-not-found` —
-  a resolução da URL CDN é server-side por request e falhou (sinal anti-bot
-  residual; em browser normal resolve).
-- O fluxo manual funciona **também deslogado** em browser normal.
+- **Anônimo** (Edge stock, deslogado, 2026-10-17): `download-url` veio
+  `#ERROR-download-location-not-found` e o `Slow download` manda pro login. O
+  `#ERROR` não é anti-bot — é o servidor recusando resolver location sem conta.
+- Com **sessão** (free), o fluxo manual também devolveu `#ERROR` (2026-10-11) — o
+  caminho que resolve é o `?nmm=1` (key nxm) ou premium. O botão `Slow download` de
+  usuário logado vai para `users.nexusmods.com` (fluxo countdown/ad), não para o
+  elemento.
 - Endpoints auxiliares vistos no bundle: `POST /api/files/{fileId}/mark-as-malware`,
   `POST /api/files/{fileId}/rescan` (cliente "flamework" com headers
   `Application-Name: Nexus Next`, `Application-Version`).
@@ -107,16 +125,34 @@ login, é **passar no Cloudflare do host `www`**:
 
 **Node `fetch` puro: falha (403)** — CF valida fingerprint TLS (JA3/JA4); Node ≠ Chrome.
 
-**`wreq` (Rust) com `Emulation::Chrome146`: funciona (verificado 2026-10-11)** —
-mesmos cookies + UA, fingerprint TLS idêntico ao Chrome → `www` responde 200/302
-em vez de 403. Deps: `wreq 6.0.0-rc.31` + `wreq-util 3.0.0-rc.14`
-(`tools/wreq-probe/`). Equivale em outras linguagens: `curl_cffi` (Python),
-`tls-client` (Go). Cookies necessários: `cf_clearance` (+`__cf_bm`/`__cflb`),
-UA idêntico ao do browser que gerou o clearance.
+**`wreq` (Rust) com emulação Chrome/Edge: funciona (verificado 2026-10-11 e 2026-10-17)** —
+mesmos cookies + UA, fingerprint TLS de Chromium → `www` responde 200/302 em vez de
+403. Deps: `wreq 6.0.0-rc.31` + `wreq-util 3.0.0-rc.14` (`tools/wreq-probe/`).
+Equivale em outras linguagens: `curl_cffi` (Python), `tls-client` (Go). Cookies
+necessários: `cf_clearance` (+`__cf_bm`/`__cflb`), UA do browser que gerou o clearance.
+
+Atualização 2026-10-17 (matriz de emulações em `tools/wreq-probe/`, `CF_EMU`):
+
+- Cookies anônimos do **Edge 155 stock** replayam com `chrome146`, `chrome149` **e**
+  `edge148` — todos 200/302, sem challenge. A versão do perfil btls **não** precisa
+  bater com a UA exata (UA é header; a validação CF foi satisfeita com qualquer um).
+- Cookies do **CloakBrowser NÃO replayam** (403 "Just a moment…" com qualquer perfil):
+  o fingerprint/headers dele não são Chromium-stock coerentes. **Fonte do capture
+  precisa ser browser stock** (browser do usuário ou WebView2 — mesmo motor Edge).
 
 Cookies de domínio vistos: `cf_clearance`, `__cf_bm`, `__cflb` (Cloudflare),
 `nexusmods_session`, `nexusmods_session_refresh` (sessão httpOnly — nome real
 capturado), resto tracking.
+
+### Idade do clearance não é sinal confiável (2026-10-17 ↔ 2026-10-19)
+
+Um conjunto capturado há ~25 min levou 400 e depois 403-challenge em todos os
+perfis testados; outro, com ~7 h de idade, respondeu 200 e mintou `?nmm=1` sem
+challenge (live, Loom). Idade sozinha não explica — pode ser estado/cookie
+individual. Prática: **provar a sessão com um GET barato e renovar quando o CF
+recusar**, em vez de confiar em heurística de idade (no Loom: "warm session" —
+probe wreq a cada 60 s + renovação por webview embutido 1x1, challenge
+resolvido automaticamente; ver `CHANGELOG.md` 2026-10-19).
 
 ## Pipeline headless COMPLETO — verificado end-to-end (2026-10-11)
 
@@ -141,9 +177,10 @@ Prova real: SkyUI `12604`/`749043` → URI `supporter-files.nexus-cdn.com/1704/1
 **Observações:**
 - Sem `nexusmods_session`, o `?nmm=1` renderiza `download-url=""` — a key assinada
   exige sessão (o `user_id` é embutido na nxm://).
-- O fluxo **manual** (sem `nmm=1`) devolveu `#ERROR-download-location-not-found`
-  até com sessão — mas o download anônimo manual funciona em browser real; o
-  gerador de location tem heurística própria. O caminho nxm+session é o que fecha.
+- O fluxo **manual** (sem `nmm=1`) devolve `#ERROR-download-location-not-found`
+  (anônimo ou logado) — o location só é resolvido pelos caminhos nxm/premium. Para
+  free logado, o botão `Slow download` cai num fluxo de countdown em
+  `users.nexusmods.com` (com ads); o caminho nxm+session é o que fecha headless.
 - `download_link` respondeu a `supporter-files.nexus-cdn.com` (CDN de supporters)
   mesmo para conta free — o nome do CDN pode variar; trate o array inteiro.
 
@@ -151,10 +188,11 @@ Prova real: SkyUI `12604`/`749043` → URI `supporter-files.nexus-cdn.com/1704/1
 
 1. `modFiles()` → `uid`. (anônimo, `api` host)
 2. **Pipeline headless (verificado):** passos 2–4 da seção acima —
-   wreq Chrome-TLS pro hop `www` + nxm key → v1 `download_link` → CDN sem auth.
+   wreq Chromium-TLS pro hop `www` + nxm key → v1 `download_link` → CDN sem auth.
    Precisa: `nexusmods_session` + `cf_clearance`+`__cf_bm`+`__cflb`+UA do browser.
+   O capture tem que vir de **browser stock** (CloakBrowser não replaya — ver
+   seção de replay); WebView2 do app serve (mesmo motor Edge).
 3. Alternativa premium+apikey: v1 `download_link.json` direto — headless sem wreq.
-4. Alternativa anônima: fluxo manual em browser real (funciona, mas
-   `download-url` server-side recusou resolver pra clientes automatizados —
-   `#ERROR-download-location-not-found`; heurística não mapeada).
+4. ~~Alternativa anônima~~: **não existe** (re-teste 2026-10-17) — download exige
+   conta; anônimo só tem metadata.
 5. `viewerDownloaded` só é marcado para usuários logados.
