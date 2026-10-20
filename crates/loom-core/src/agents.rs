@@ -121,6 +121,47 @@ impl AgentEnv {
         })
     }
 
+    /// The agent's own CLI, if it can be started here. In WSL that is a
+    /// Linux program, started through `wsl.exe`.
+    fn cli(&self, name: &str) -> Option<Cli> {
+        match &self.wsl {
+            None => self.which(name).map(Cli::Local),
+            Some(distro) => {
+                if !self.use_cli {
+                    return None;
+                }
+                // The distribution's own PATH first.
+                if let Some(program) = wsl_which(distro, name) {
+                    return Some(Cli::Wsl { distro: distro.clone(), program });
+                }
+                // Then the places a tool manager puts them: the PATH of a
+                // program started from Windows doesn't have them.
+                let home = self.linux_home()?;
+                for dir in ["/.local/share/mise/shims", "/.local/bin", "/.bun/bin", "/usr/local/bin", "/usr/bin"] {
+                    let file = dir.trim_start_matches('/');
+                    if fsx::is_file_or_link(&self.home.join(file).join(name)) {
+                        let program = format!("{home}{dir}/{name}");
+                        return Some(Cli::Wsl { distro: distro.clone(), program });
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    /// This place's home folder, as the distribution sees it (`/home/me`).
+    fn linux_home(&self) -> Option<String> {
+        let distro = self.wsl.as_ref()?;
+        let text = self.home.to_string_lossy();
+        for root in [format!(r"\\wsl.localhost\{distro}"), format!(r"\\wsl$\{distro}")] {
+            if let Some(rest) = text.strip_prefix(&root) {
+                let rest = rest.trim_start_matches(['\\', '/']).replace('\\', "/");
+                return Some(format!("/{rest}"));
+            }
+        }
+        None
+    }
+
     /// Whether `name` matches this place: `windows`, `wsl` (any distro) or a
     /// distribution's name. Case-insensitive.
     pub fn is_called(&self, name: &str) -> bool {
@@ -160,6 +201,39 @@ fn mnt_path(win: &str) -> String {
     } else {
         win.replace('\\', "/")
     }
+}
+
+/// A program that can be started in one place.
+#[derive(Debug, Clone)]
+enum Cli {
+    /// A program on this machine.
+    Local(PathBuf),
+    /// A program in a WSL distribution, started through `wsl.exe`.
+    Wsl { distro: String, program: String },
+}
+
+impl Cli {
+    /// How to name this program in a message.
+    fn describe(&self) -> String {
+        match self {
+            Cli::Local(exe) => exe.display().to_string(),
+            Cli::Wsl { distro, program } => format!("{program} (WSL: {distro})"),
+        }
+    }
+}
+
+/// The path of `name` in a WSL distribution, as the distribution sees it
+/// (`command -v` in its shell).
+#[cfg(windows)]
+fn wsl_which(distro: &str, name: &str) -> Option<String> {
+    let out = run_wsl(&["-d", distro, "--exec", "sh", "-c", &format!("command -v {name}")])?;
+    let p = out.trim();
+    (!p.is_empty() && p.starts_with('/')).then(|| p.to_owned())
+}
+
+#[cfg(not(windows))]
+fn wsl_which(_distro: &str, _name: &str) -> Option<String> {
+    None
 }
 
 /// What `wsl.exe` prints: UTF-16 for its own messages and lists, bytes of the
@@ -272,7 +346,7 @@ impl McpCommand {
 /// The config format an agent uses for MCP servers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Format {
-    /// `{ "mcpServers": { name: { command, args, env } } }` (Claude, Cursor, Gemini).
+    /// `{ "mcpServers": { name: { command, args, env } } }` (Claude, Cursor, Gemini, Pi).
     McpServers,
     /// `{ "servers": { name: { type: "stdio", command, args, env } } }` (VS Code).
     VsCode,
@@ -280,7 +354,13 @@ enum Format {
     OpenCode,
     /// `[mcp_servers.<name>] command, args, env` (Codex, Grok).
     CodexToml,
+    /// `{ "$schema": …, "mcpServers": { name: { type: "stdio", command, args, env } } }`
+    /// (MiniMax Code), whose schema allows no other keys.
+    AgentPlugins,
 }
+
+/// The schema MiniMax Code's `mcp.json` declares.
+const MCP_SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
 
 struct Spec {
     id: &'static str,
@@ -289,6 +369,9 @@ struct Spec {
     exes: &'static [&'static str],
     /// Folders (relative to home / appdata) that mean "installed".
     home_dirs: &'static [&'static str],
+    /// Files (relative to home) that mean "installed", when the agent's folder
+    /// is shared with another agent.
+    home_files: &'static [&'static str],
     appdata_dirs: &'static [&'static str],
     format: Format,
     /// Config file, relative to home (`~`) or appdata (`%APPDATA%`).
@@ -311,6 +394,7 @@ const AGENTS: &[Spec] = &[
         name: "Claude Code",
         exes: &["claude"],
         home_dirs: &[".claude"],
+        home_files: &[],
         appdata_dirs: &[],
         format: Format::McpServers,
         config: Base::Home(".claude.json"),
@@ -323,6 +407,7 @@ const AGENTS: &[Spec] = &[
         name: "Claude Desktop",
         exes: &[],
         home_dirs: &[],
+        home_files: &[],
         appdata_dirs: &["Claude"],
         format: Format::McpServers,
         config: Base::AppData("Claude/claude_desktop_config.json"),
@@ -335,6 +420,7 @@ const AGENTS: &[Spec] = &[
         name: "Codex CLI",
         exes: &["codex"],
         home_dirs: &[".codex"],
+        home_files: &[],
         appdata_dirs: &[],
         format: Format::CodexToml,
         config: Base::Home(".codex/config.toml"),
@@ -347,6 +433,7 @@ const AGENTS: &[Spec] = &[
         name: "Cursor",
         exes: &["cursor"],
         home_dirs: &[".cursor"],
+        home_files: &[],
         appdata_dirs: &["Cursor"],
         format: Format::McpServers,
         config: Base::Home(".cursor/mcp.json"),
@@ -359,6 +446,7 @@ const AGENTS: &[Spec] = &[
         name: "VS Code (Copilot)",
         exes: &["code"],
         home_dirs: &[".vscode"],
+        home_files: &[],
         appdata_dirs: &["Code"],
         format: Format::VsCode,
         config: Base::AppData("Code/User/mcp.json"),
@@ -371,6 +459,7 @@ const AGENTS: &[Spec] = &[
         name: "OpenCode",
         exes: &["opencode"],
         home_dirs: &[".config/opencode"],
+        home_files: &[],
         appdata_dirs: &[],
         format: Format::OpenCode,
         config: Base::Home(".config/opencode/opencode.json"),
@@ -382,7 +471,9 @@ const AGENTS: &[Spec] = &[
         id: "gemini",
         name: "Gemini CLI",
         exes: &["gemini"],
-        home_dirs: &[".gemini"],
+        // `.gemini` alone isn't proof: Antigravity CLI lives there too.
+        home_dirs: &[],
+        home_files: &[".gemini/settings.json"],
         appdata_dirs: &[],
         format: Format::McpServers,
         config: Base::Home(".gemini/settings.json"),
@@ -396,6 +487,7 @@ const AGENTS: &[Spec] = &[
         exes: &["agy"],
         // `.gemini/antigravity-cli`, not `.gemini`: that one is Gemini CLI's.
         home_dirs: &[".gemini/antigravity-cli"],
+        home_files: &[],
         appdata_dirs: &[],
         format: Format::McpServers,
         config: Base::Home(".gemini/config/mcp_config.json"),
@@ -408,12 +500,39 @@ const AGENTS: &[Spec] = &[
         name: "Grok CLI",
         exes: &["grok"],
         home_dirs: &[".grok"],
+        home_files: &[],
         appdata_dirs: &[],
         format: Format::CodexToml,
         config: Base::Home(".grok/config.toml"),
         skills: Some(".grok/skills"),
         homepage: "https://x.ai/cli",
         install: "irm https://x.ai/cli/install.ps1 | iex",
+    },
+    Spec {
+        id: "pi",
+        name: "Pi",
+        exes: &["pi"],
+        home_dirs: &[".pi"],
+        home_files: &[],
+        appdata_dirs: &[],
+        format: Format::McpServers,
+        config: Base::Home(".pi/agent/mcp.json"),
+        skills: Some(".pi/agent/skills"),
+        homepage: "https://pi.dev",
+        install: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+    },
+    Spec {
+        id: "mcode",
+        name: "MiniMax Code",
+        exes: &["mcode"],
+        home_dirs: &[".minimax"],
+        home_files: &[],
+        appdata_dirs: &[],
+        format: Format::AgentPlugins,
+        config: Base::Home(".minimax/mcp.json"),
+        skills: Some(".minimax/skills"),
+        homepage: "https://agent.minimax.io",
+        install: "npm install -g @minimax-ai/code --allow-scripts=@minimax-ai/code,better-sqlite3",
     },
 ];
 
@@ -472,6 +591,7 @@ fn skill_path(env: &AgentEnv, s: &Spec) -> Option<PathBuf> {
 fn installed(env: &AgentEnv, s: &Spec) -> bool {
     s.exes.iter().any(|e| env.which(e).is_some())
         || s.home_dirs.iter().any(|d| crate::paths::join_rel(&env.home, d).is_dir())
+        || s.home_files.iter().any(|f| crate::paths::join_rel(&env.home, f).is_file())
         || !env.appdata.as_os_str().is_empty()
             && s.appdata_dirs.iter().any(|d| crate::paths::join_rel(&env.appdata, d).is_dir())
 }
@@ -508,7 +628,7 @@ pub fn setup(env: &AgentEnv, id: &str, mcp: &McpCommand) -> Result<SetupReport> 
     let mut backup = None;
     if s.id == "claude-code"
         && env.use_cli
-        && let Some(claude) = env.which("claude")
+        && let Some(claude) = env.cli("claude")
     {
         claude_cli(&claude, mcp)?;
         via_cli = true;
@@ -533,7 +653,7 @@ pub fn remove(env: &AgentEnv, id: &str) -> Result<()> {
     let config = config_path(env, s);
     if s.id == "claude-code"
         && env.use_cli
-        && let Some(claude) = env.which("claude")
+        && let Some(claude) = env.cli("claude")
     {
         let _ = run_cli(&claude, &["mcp", "remove", SERVER, "-s", "user"]);
     }
@@ -578,7 +698,7 @@ pub fn export_skill(dir: &Path) -> Result<PathBuf> {
 
 fn json_key(f: Format) -> &'static str {
     match f {
-        Format::McpServers => "mcpServers",
+        Format::McpServers | Format::AgentPlugins => "mcpServers",
         Format::VsCode => "servers",
         Format::OpenCode => "mcp",
         Format::CodexToml => unreachable!("toml"),
@@ -616,7 +736,7 @@ fn set_json(root: &mut Map<String, Value>, f: Format, m: &McpCommand) {
     let cmd = m.command.display().to_string();
     let mut entry = match f {
         Format::McpServers => json!({ "command": cmd, "args": m.args }),
-        Format::VsCode => json!({ "type": "stdio", "command": cmd, "args": m.args }),
+        Format::VsCode | Format::AgentPlugins => json!({ "type": "stdio", "command": cmd, "args": m.args }),
         Format::OpenCode => {
             let mut command = vec![json!(cmd)];
             command.extend(m.args.iter().map(|a| json!(a)));
@@ -630,6 +750,10 @@ fn set_json(root: &mut Map<String, Value>, f: Format, m: &McpCommand) {
     if f == Format::OpenCode {
         opencode_servers(root).insert(SERVER.into(), entry);
         return;
+    }
+    if f == Format::AgentPlugins {
+        // The schema allows no other keys, and asks for the declaration.
+        root.insert("$schema".into(), json!(MCP_SCHEMA));
     }
     let servers = root.entry(json_key(f)).or_insert_with(|| json!({}));
     if !servers.is_object() {
@@ -729,7 +853,7 @@ fn backup_once(path: &Path) -> Result<Option<PathBuf>> {
 
 /// `claude mcp add -s user loom -- <cmd> mcp`: the supported way to change
 /// Claude Code's config (its `~/.claude.json` is rewritten while it runs).
-fn claude_cli(claude: &Path, m: &McpCommand) -> Result<()> {
+fn claude_cli(claude: &Cli, m: &McpCommand) -> Result<()> {
     let _ = run_cli(claude, &["mcp", "remove", SERVER, "-s", "user"]);
     let mut args: Vec<String> = vec!["mcp".into(), "add".into(), "-s".into(), "user".into()];
     for (k, v) in &m.env {
@@ -744,22 +868,40 @@ fn claude_cli(claude: &Path, m: &McpCommand) -> Result<()> {
     run_cli(claude, &refs)
 }
 
-fn run_cli(exe: &Path, args: &[&str]) -> Result<()> {
-    let is_script = exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-    let mut cmd = if is_script {
-        let mut c = Command::new("cmd");
-        c.arg("/C").arg(exe);
-        c
-    } else {
-        Command::new(exe)
+/// Runs a program and fails with its error output when it doesn't work.
+fn run_cli(cli: &Cli, args: &[&str]) -> Result<()> {
+    let out = match cli {
+        Cli::Local(exe) => {
+            let is_script =
+                exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+            let mut cmd = if is_script {
+                let mut c = Command::new("cmd");
+                c.arg("/C").arg(exe);
+                c
+            } else {
+                Command::new(exe)
+            };
+            cmd.args(args).output().ctx(|| format!("running {}", exe.display()))?
+        }
+        Cli::Wsl { distro, program } => {
+            let mut cmd = Command::new("wsl.exe");
+            cmd.args(["-d", distro, "--exec", program]);
+            cmd.args(args);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                // CREATE_NO_WINDOW: no console flashing when called from the desktop app.
+                cmd.creation_flags(0x0800_0000);
+            }
+            cmd.output().ctx(|| format!("running {program} in WSL: {distro}"))?
+        }
     };
-    let out = cmd.args(args).output().ctx(|| format!("running {}", exe.display()))?;
     if out.status.success() {
         Ok(())
     } else {
         Err(Error::invalid(format!(
             "{} {}: {}",
-            exe.display(),
+            cli.describe(),
             args.join(" "),
             String::from_utf8_lossy(&out.stderr).trim()
         )))
@@ -825,7 +967,7 @@ mod tests {
     fn per_agent_shapes_and_skills() {
         let t = tempfile::tempdir().unwrap();
         let env = AgentEnv::sandbox(t.path());
-        for id in ["claude-code", "codex", "cursor", "vscode", "opencode", "gemini", "agy", "grok"] {
+        for id in ["claude-code", "codex", "cursor", "vscode", "opencode", "gemini", "agy", "grok", "pi", "mcode"] {
             setup(&env, id, &cmd()).unwrap();
         }
         let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
@@ -845,6 +987,36 @@ mod tests {
         remove(&env, "codex").unwrap();
         assert!(!read(env.home.join(".codex/config.toml")).contains("[mcp_servers.loom]"));
         assert!(!env.home.join(".codex/skills/loom").exists());
+    }
+
+    #[test]
+    fn pi_and_minimax_code_get_their_own_files() {
+        let t = tempfile::tempdir().unwrap();
+        let env = AgentEnv::sandbox(t.path());
+        setup(&env, "pi", &cmd()).unwrap();
+        setup(&env, "mcode", &cmd()).unwrap();
+
+        let pi: Value =
+            serde_json::from_str(&std::fs::read_to_string(env.home.join(".pi/agent/mcp.json")).unwrap()).unwrap();
+        assert_eq!(pi["mcpServers"]["loom"]["command"], r"C:\Program Files\Loom\loom.exe");
+        assert_eq!(pi["mcpServers"]["loom"]["args"], json!(["mcp"]));
+        assert!(env.home.join(".pi/agent/skills/loom/SKILL.md").is_file());
+
+        // MiniMax Code's schema allows only "$schema" and "mcpServers", and
+        // every server says what kind it is.
+        let mcode: Value =
+            serde_json::from_str(&std::fs::read_to_string(env.home.join(".minimax/mcp.json")).unwrap()).unwrap();
+        assert_eq!(mcode["$schema"], MCP_SCHEMA);
+        assert_eq!(mcode["mcpServers"]["loom"]["type"], "stdio");
+        assert_eq!(mcode["mcpServers"]["loom"]["args"], json!(["mcp"]));
+        assert_eq!(mcode["mcpServers"]["loom"]["env"]["LOOM_HOME"], r"D:\Mods");
+        assert!(env.home.join(".minimax/skills/loom/SKILL.md").is_file());
+
+        remove(&env, "mcode").unwrap();
+        let mcode: Value =
+            serde_json::from_str(&std::fs::read_to_string(env.home.join(".minimax/mcp.json")).unwrap()).unwrap();
+        assert!(mcode["mcpServers"].get("loom").is_none(), "{mcode}");
+        assert!(!env.home.join(".minimax/skills/loom").exists());
     }
 
     #[test]
@@ -935,13 +1107,14 @@ mod tests {
     fn agy_is_told_apart_from_gemini() {
         let t = tempfile::tempdir().unwrap();
         let env = AgentEnv::sandbox(t.path());
-        // Gemini CLI alone doesn't make Antigravity installed.
-        std::fs::create_dir_all(env.home.join(".gemini")).unwrap();
-        let ids = installed_ids(&env);
-        assert!(ids.contains(&"gemini"), "{ids:?}");
-        assert!(!ids.contains(&"agy"), "{ids:?}");
+        // Antigravity lives in Gemini's folder; neither is the other.
         std::fs::create_dir_all(env.home.join(".gemini/antigravity-cli")).unwrap();
-        assert!(installed_ids(&env).contains(&"agy"));
+        let ids = installed_ids(&env);
+        assert!(ids.contains(&"agy"), "{ids:?}");
+        assert!(!ids.contains(&"gemini"), "{ids:?}");
+        // Gemini CLI's own settings file is what gives it away.
+        std::fs::write(env.home.join(".gemini/settings.json"), "{}").unwrap();
+        assert!(installed_ids(&env).contains(&"gemini"));
     }
 
     #[test]
@@ -1011,6 +1184,15 @@ mod tests {
             [0xFF, 0xFE].into_iter().chain("Ubuntu\r\nArch\r\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
         assert_eq!(decode_wsl(&utf16).lines().map(str::trim).collect::<Vec<_>>(), ["Ubuntu", "Arch"]);
         assert_eq!(decode_wsl(b"/home/lain\n"), "/home/lain\n");
+    }
+
+    #[test]
+    fn a_wsl_home_is_a_linux_path_too() {
+        let env = AgentEnv::wsl_distro("archlinux", PathBuf::from(r"\\wsl.localhost\archlinux\home\me"), true);
+        assert_eq!(env.linux_home().as_deref(), Some("/home/me"));
+        let old = AgentEnv::wsl_distro("archlinux", PathBuf::from(r"\\wsl$\archlinux\home\me"), true);
+        assert_eq!(old.linux_home().as_deref(), Some("/home/me"));
+        assert_eq!(AgentEnv::system().linux_home(), None);
     }
 
     #[test]

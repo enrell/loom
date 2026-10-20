@@ -29,7 +29,7 @@ machine-readable output; `--home <dir>` or `LOOM_HOME` selects another library.
 | `loom mcp` | MCP server on stdio |
 
 `loom agents setup` connects Claude Code, Claude Desktop, Codex CLI, Cursor, VS Code
-(Copilot), OpenCode, Gemini CLI, Antigravity CLI (`agy`) and Grok CLI, on Windows and in
-each WSL distribution where they are installed.
+(Copilot), OpenCode, Gemini CLI, Antigravity CLI (`agy`), Grok CLI, Pi and MiniMax Code,
+on Windows and in each WSL distribution where they are installed.
 
 The workflows in the other references apply unchanged; only the syntax differs.

@@ -1106,6 +1106,28 @@
    "install": "irm https://x.ai/cli/install.ps1 | iex"
   },
   {
+   "id": "pi",
+   "name": "Pi",
+   "location": "Windows",
+   "installed": false,
+   "mcp": false,
+   "skill": false,
+   "config_path": "C:\\Users\\you\\.pi\\agent\\mcp.json",
+   "homepage": "https://pi.dev",
+   "install": "npm install -g --ignore-scripts @earendil-works/pi-coding-agent"
+  },
+  {
+   "id": "mcode",
+   "name": "MiniMax Code",
+   "location": "Windows",
+   "installed": true,
+   "mcp": false,
+   "skill": false,
+   "config_path": "C:\\Users\\you\\.minimax\\mcp.json",
+   "homepage": "https://agent.minimax.io",
+   "install": "npm install -g @minimax-ai/code --allow-scripts=@minimax-ai/code,better-sqlite3"
+  },
+  {
    "id": "claude-code",
    "name": "Claude Code",
    "location": "WSL: archlinux",
@@ -1126,6 +1148,28 @@
    "config_path": "\\\\wsl.localhost\\archlinux\\home\\you\\.gemini\\config\\mcp_config.json",
    "homepage": "https://antigravity.google",
    "install": "irm https://antigravity.google/cli/install.ps1 | iex"
+  },
+  {
+   "id": "grok",
+   "name": "Grok CLI",
+   "location": "WSL: archlinux",
+   "installed": true,
+   "mcp": false,
+   "skill": false,
+   "config_path": "\\\\wsl.localhost\\archlinux\\home\\you\\.grok\\config.toml",
+   "homepage": "https://x.ai/cli",
+   "install": "irm https://x.ai/cli/install.ps1 | iex"
+  },
+  {
+   "id": "pi",
+   "name": "Pi",
+   "location": "WSL: archlinux",
+   "installed": true,
+   "mcp": false,
+   "skill": false,
+   "config_path": "\\\\wsl.localhost\\archlinux\\home\\you\\.pi\\agent\\mcp.json",
+   "homepage": "https://pi.dev",
+   "install": "npm install -g --ignore-scripts @earendil-works/pi-coding-agent"
   }
  ],
  "settings": {

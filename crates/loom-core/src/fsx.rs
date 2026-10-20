@@ -8,6 +8,12 @@ pub fn is_wsl_path(path: &Path) -> bool {
     path.to_string_lossy().to_ascii_lowercase().starts_with(r"\\wsl")
 }
 
+/// Whether `path` is a file, or a link to one. A link inside WSL points at a
+/// Linux path, which Windows can't follow — but it can see the link.
+pub fn is_file_or_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() || m.is_symlink())
+}
+
 /// Writes via a temporary sibling + rename, so readers never see half a file.
 /// A file that already exists inside WSL is rewritten in place instead: a
 /// rename would replace its owner and permissions (agents keep private
