@@ -64,5 +64,9 @@ Read the file that matches the request before acting; read several if needed.
 - Only call `loom_launch` when the user asked to play: it starts the game.
 - Prefer reviewed marketplace plugins over `loom_plugin_add` with arbitrary
   import paths.
+- Running inside WSL? Loom is still a Windows program started through WSL's
+  interop: it takes and returns Windows paths (`C:\Users\...`). Convert a Linux
+  path with `wslpath -w` before passing it to a tool, and don't expect `/mnt/c/...`
+  back.
 - After any change to mods or plugins, finish with `loom_doctor` and report what
   you changed and what is left.

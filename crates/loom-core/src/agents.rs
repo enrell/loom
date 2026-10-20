@@ -49,23 +49,37 @@ fn write_skill(dir: &Path) -> Result<PathBuf> {
 /// MCP server name in agents' configs.
 pub const SERVER: &str = "loom";
 
-/// Where agents keep their files.
+/// Where agents keep their files: one environment per place agents run (this
+/// machine, and each WSL distribution on Windows).
 #[derive(Debug, Clone)]
 pub struct AgentEnv {
+    /// What to call this place (`Windows`, `WSL: archlinux`).
+    pub label: String,
+    /// The WSL distribution this is, when it is one. Its files are reached
+    /// through `\\wsl.localhost\<distro>`, and Loom stays a Windows program the
+    /// agent starts through WSL's interop.
+    pub wsl: Option<String>,
     /// The user's home folder (`~`).
     pub home: PathBuf,
-    /// `%APPDATA%` (roaming).
+    /// `%APPDATA%` (roaming); empty in WSL.
     pub appdata: PathBuf,
-    /// Folders searched for agent executables (`PATH`).
+    /// Folders searched for agent executables (`PATH`); empty in WSL.
     pub path: Vec<PathBuf>,
-    /// Use an agent's own CLI when it has one (`claude mcp add`); off in tests.
+    /// Run external programs (an agent's own CLI, `wsl.exe`); off in tests.
     pub use_cli: bool,
 }
 
 impl AgentEnv {
     /// This machine.
     pub fn system() -> Self {
+        let label = match std::env::consts::OS {
+            "windows" => "Windows",
+            "macos" => "macOS",
+            _ => "Linux",
+        };
         Self {
+            label: label.into(),
+            wsl: None,
             home: dirs::home_dir().unwrap_or_default(),
             appdata: dirs::data_dir().unwrap_or_default(),
             path: std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default(),
@@ -75,7 +89,26 @@ impl AgentEnv {
 
     /// An isolated environment rooted at `root` (tests, previews).
     pub fn sandbox(root: &Path) -> Self {
-        Self { home: root.join("home"), appdata: root.join("appdata"), path: vec![root.join("bin")], use_cli: false }
+        Self {
+            label: "sandbox".into(),
+            wsl: None,
+            home: root.join("home"),
+            appdata: root.join("appdata"),
+            path: vec![root.join("bin")],
+            use_cli: false,
+        }
+    }
+
+    /// A WSL distribution whose home is `home` (a path this program can reach).
+    pub fn wsl_distro(distro: &str, home: PathBuf, use_cli: bool) -> Self {
+        Self {
+            label: format!("WSL: {distro}"),
+            wsl: Some(distro.to_owned()),
+            home,
+            appdata: PathBuf::new(),
+            path: Vec::new(),
+            use_cli,
+        }
     }
 
     /// An executable named `name` on `path` (`.exe`, `.cmd`, `.bat` or bare).
@@ -87,6 +120,129 @@ impl AgentEnv {
                 .find(|p| p.is_file())
         })
     }
+
+    /// Whether `name` matches this place: `windows`, `wsl` (any distro) or a
+    /// distribution's name. Case-insensitive.
+    pub fn is_called(&self, name: &str) -> bool {
+        let n = name.trim().to_lowercase();
+        n == self.label.to_lowercase()
+            || match &self.wsl {
+                Some(d) => n == "wsl" || n == d.to_lowercase(),
+                None => n == std::env::consts::OS || n == "windows" && cfg!(windows),
+            }
+    }
+
+    /// The command as this place has to run it. Inside WSL the Windows
+    /// `loom.exe` is started through interop: its path becomes a Linux path
+    /// and the library folder, which can't travel in an environment variable,
+    /// becomes `--home`.
+    fn adapt(&self, mcp: &McpCommand) -> McpCommand {
+        let Some(distro) = &self.wsl else { return mcp.clone() };
+        let mut args = Vec::new();
+        for (k, v) in &mcp.env {
+            if k == "LOOM_HOME" {
+                args.extend(["--home".to_owned(), v.clone()]);
+            }
+        }
+        args.extend(mcp.args.iter().cloned());
+        let env = mcp.env.iter().filter(|(k, _)| k != "LOOM_HOME").cloned().collect();
+        let win = mcp.command.display().to_string();
+        let command = if self.use_cli { wsl_path(distro, &win) } else { None }.unwrap_or_else(|| mnt_path(&win)).into();
+        McpCommand { command, args, env }
+    }
+}
+
+/// `C:\Users\me\loom.exe` → `/mnt/c/Users/me/loom.exe` (WSL's default mount).
+fn mnt_path(win: &str) -> String {
+    let b = win.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
+        format!("/mnt/{}/{}", (b[0] as char).to_ascii_lowercase(), win[3..].replace('\\', "/"))
+    } else {
+        win.replace('\\', "/")
+    }
+}
+
+/// What `wsl.exe` prints: UTF-16 for its own messages and lists, bytes of the
+/// Linux program for `--exec`.
+fn decode_wsl(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes.contains(&0) {
+        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        String::from_utf16_lossy(&units).trim_start_matches('\u{feff}').to_owned()
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+#[cfg(windows)]
+fn run_wsl(args: &[&str]) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    // CREATE_NO_WINDOW: no console flashing when called from the desktop app.
+    let out = Command::new("wsl.exe").args(args).creation_flags(0x0800_0000).output().ok()?;
+    out.status.success().then(|| decode_wsl(&out.stdout))
+}
+
+/// The path of a Windows file as the distribution sees it (`wslpath -u`).
+#[cfg(windows)]
+fn wsl_path(distro: &str, win: &str) -> Option<String> {
+    let out = run_wsl(&["-d", distro, "--exec", "wslpath", "-u", win])?;
+    let p = out.trim();
+    (!p.is_empty()).then(|| p.to_owned())
+}
+
+#[cfg(not(windows))]
+fn wsl_path(_distro: &str, _win: &str) -> Option<String> {
+    None
+}
+
+/// The WSL distributions on this PC, each as an environment whose home is
+/// reachable from Windows. Starting a stopped distribution to read its home
+/// is what `wsl.exe` does; Docker's helper distributions are skipped.
+#[cfg(windows)]
+pub fn wsl_distros() -> Vec<AgentEnv> {
+    let Some(list) = run_wsl(&["-l", "-q"]) else { return Vec::new() };
+    let mut out = Vec::new();
+    for name in list.lines().map(|l| l.trim().trim_start_matches('\u{feff}')).filter(|l| !l.is_empty()) {
+        if name.starts_with("docker-desktop") {
+            continue;
+        }
+        let Some(home) = run_wsl(&["-d", name, "--exec", "printenv", "HOME"]) else { continue };
+        let home = home.trim().to_owned();
+        if !home.starts_with('/') {
+            continue;
+        }
+        let rel = home.trim_start_matches('/').replace('/', "\\");
+        // `\\wsl.localhost` on current Windows, `\\wsl$` on older builds.
+        let root =
+            [format!(r"\\wsl.localhost\{name}"), format!(r"\\wsl$\{name}")].into_iter().find(|r| Path::new(r).is_dir());
+        if let Some(root) = root {
+            out.push(AgentEnv::wsl_distro(name, PathBuf::from(root).join(rel), true));
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn wsl_distros() -> Vec<AgentEnv> {
+    Vec::new()
+}
+
+/// This machine and, on Windows, every WSL distribution, narrowed to the ones
+/// called `only` (see [`AgentEnv::is_called`]) when given.
+pub fn environments(only: Option<&str>) -> Result<Vec<AgentEnv>> {
+    let mut envs = vec![AgentEnv::system()];
+    let wants_wsl = only.is_none_or(|o| !AgentEnv::system().is_called(o));
+    if wants_wsl {
+        envs.extend(wsl_distros());
+    }
+    if let Some(o) = only {
+        envs.retain(|e| e.is_called(o));
+        if envs.is_empty() {
+            return Err(Error::invalid(format!(
+                "no place called {o:?}: use windows, wsl, or the name of a WSL distribution (`wsl -l`)"
+            )));
+        }
+    }
+    Ok(envs)
 }
 
 /// How Loom's MCP server is started: `command args…` (+ env).
@@ -239,6 +395,8 @@ const AGENTS: &[Spec] = &[
 /// An agent and how Loom is wired into it.
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentStatus {
+    /// Where it runs: `Windows`, `WSL: archlinux`.
+    pub location: String,
     pub id: &'static str,
     pub name: &'static str,
     /// The agent is installed on this machine.
@@ -256,6 +414,7 @@ pub struct AgentStatus {
 /// What [`setup`] did for one agent.
 #[derive(Debug, Clone, Serialize)]
 pub struct SetupReport {
+    pub location: String,
     pub id: &'static str,
     pub config_path: PathBuf,
     pub skill_path: Option<PathBuf>,
@@ -288,16 +447,20 @@ fn skill_path(env: &AgentEnv, s: &Spec) -> Option<PathBuf> {
 fn installed(env: &AgentEnv, s: &Spec) -> bool {
     s.exes.iter().any(|e| env.which(e).is_some())
         || s.home_dirs.iter().any(|d| crate::paths::join_rel(&env.home, d).is_dir())
-        || s.appdata_dirs.iter().any(|d| crate::paths::join_rel(&env.appdata, d).is_dir())
+        || !env.appdata.as_os_str().is_empty()
+            && s.appdata_dirs.iter().any(|d| crate::paths::join_rel(&env.appdata, d).is_dir())
 }
 
 /// Every known agent, installed or not.
 pub fn list(env: &AgentEnv) -> Vec<AgentStatus> {
     AGENTS
         .iter()
+        // Desktop apps keep their config in %APPDATA%: there is none in WSL.
+        .filter(|s| env.wsl.is_none() || !matches!(s.config, Base::AppData(_)))
         .map(|s| {
             let config = config_path(env, s);
             AgentStatus {
+                location: env.label.clone(),
                 id: s.id,
                 name: s.name,
                 installed: installed(env, s),
@@ -314,6 +477,7 @@ pub fn list(env: &AgentEnv) -> Vec<AgentStatus> {
 /// Registers Loom's MCP server (and skill) in one agent.
 pub fn setup(env: &AgentEnv, id: &str, mcp: &McpCommand) -> Result<SetupReport> {
     let s = spec(id)?;
+    let mcp = &env.adapt(mcp);
     let config = config_path(env, s);
     let mut via_cli = false;
     let mut backup = None;
@@ -335,7 +499,7 @@ pub fn setup(env: &AgentEnv, id: &str, mcp: &McpCommand) -> Result<SetupReport> 
     if let Some(dir) = skill.as_deref().and_then(Path::parent) {
         write_skill(dir)?;
     }
-    Ok(SetupReport { id: s.id, config_path: config, skill_path: skill, via_cli, backup })
+    Ok(SetupReport { location: env.label.clone(), id: s.id, config_path: config, skill_path: skill, via_cli, backup })
 }
 
 /// Removes Loom's MCP server and skill from one agent.
@@ -654,5 +818,87 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let p = export_skill(t.path()).unwrap();
         assert!(p.is_file() && p.parent().unwrap().join("references/mods.md").is_file());
+    }
+
+    // ------------------------------------------------------------ WSL
+
+    fn wsl_env(root: &Path) -> AgentEnv {
+        AgentEnv::wsl_distro("Ubuntu", root.join("home"), false)
+    }
+
+    #[test]
+    fn windows_paths_become_wsl_paths() {
+        assert_eq!(
+            mnt_path(r"C:\Users\me\AppData\Local\Programs\Loom\loom.exe"),
+            "/mnt/c/Users/me/AppData/Local/Programs/Loom/loom.exe"
+        );
+        assert_eq!(mnt_path(r"d:\Tools\loom.exe"), "/mnt/d/Tools/loom.exe");
+        assert_eq!(mnt_path("/already/linux"), "/already/linux");
+    }
+
+    #[test]
+    fn wsl_output_is_decoded_whatever_its_encoding() {
+        let utf16: Vec<u8> =
+            [0xFF, 0xFE].into_iter().chain("Ubuntu\r\nArch\r\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        assert_eq!(decode_wsl(&utf16).lines().map(str::trim).collect::<Vec<_>>(), ["Ubuntu", "Arch"]);
+        assert_eq!(decode_wsl(b"/home/lain\n"), "/home/lain\n");
+    }
+
+    #[test]
+    fn places_are_found_by_name() {
+        let t = tempfile::tempdir().unwrap();
+        let wsl = wsl_env(t.path());
+        assert!(wsl.is_called("wsl") && wsl.is_called("ubuntu") && wsl.is_called("WSL: Ubuntu"));
+        assert!(!wsl.is_called("windows") && !wsl.is_called("arch"));
+        let here = AgentEnv::system();
+        assert!(!here.is_called("wsl") && !here.is_called("ubuntu"));
+        assert!(here.is_called(&here.label));
+    }
+
+    #[test]
+    fn in_wsl_loom_is_started_through_interop_with_its_home_as_an_argument() {
+        let t = tempfile::tempdir().unwrap();
+        let env = wsl_env(t.path());
+        std::fs::create_dir_all(env.home.join(".claude")).unwrap();
+        let before = list(&env);
+        assert!(before.iter().find(|a| a.id == "claude-code").unwrap().installed);
+        assert!(before.iter().all(|a| a.location == "WSL: Ubuntu"));
+        assert!(before.iter().all(|a| a.id != "claude-desktop" && a.id != "vscode"), "desktop apps have no WSL config");
+        assert!(!before.iter().find(|a| a.id == "codex").unwrap().installed);
+
+        let r = setup(&env, "claude-code", &cmd()).unwrap();
+        assert_eq!(r.location, "WSL: Ubuntu");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(env.home.join(".claude.json")).unwrap()).unwrap();
+        let loom = &v["mcpServers"]["loom"];
+        assert_eq!(loom["command"], "/mnt/c/Program Files/Loom/loom.exe");
+        assert_eq!(loom["args"], json!(["--home", r"D:\Mods", "mcp"]));
+        assert!(loom.get("env").is_none(), "environment variables don't cross into a Windows program");
+        assert!(env.home.join(".claude/skills/loom/SKILL.md").is_file());
+        let after = list(&env);
+        let status = after.iter().find(|a| a.id == "claude-code").unwrap();
+        assert!(status.mcp && status.skill == Some(true));
+
+        remove(&env, "claude-code").unwrap();
+        assert!(!env.home.join(".claude/skills/loom").exists());
+        assert!(!list(&env).iter().find(|a| a.id == "claude-code").unwrap().mcp);
+    }
+
+    #[test]
+    fn the_default_library_needs_no_home_argument_in_wsl() {
+        let t = tempfile::tempdir().unwrap();
+        let env = wsl_env(t.path());
+        let plain =
+            McpCommand { command: PathBuf::from(r"C:\Loom\loom.exe"), args: vec!["mcp".into()], env: Vec::new() };
+        let a = env.adapt(&plain);
+        assert_eq!((a.command, a.args), (PathBuf::from("/mnt/c/Loom/loom.exe"), vec!["mcp".to_owned()]));
+        // Windows is left as it is.
+        assert_eq!(AgentEnv::sandbox(t.path()).adapt(&plain), plain);
+    }
+
+    #[test]
+    fn files_inside_wsl_are_recognized() {
+        assert!(fsx::is_wsl_path(Path::new(r"\\wsl.localhost\Ubuntu\home\me\.claude.json")));
+        assert!(fsx::is_wsl_path(Path::new(r"\\WSL$\Ubuntu\home\me")));
+        assert!(!fsx::is_wsl_path(Path::new(r"C:\Users\me\.claude.json")));
     }
 }

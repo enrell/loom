@@ -25,7 +25,7 @@ machine-readable output; `--home <dir>` or `LOOM_HOME` selects another library.
 | `loom overwrite to-mod <game> <name>` | keep generated files as a mod |
 | `loom launch <game> [--exe id] [--mode mount\|hook] [--timeout secs] [-- args]` | start the game; with `--timeout`, stop it and report the logs |
 | `loom config get / set` | settings (nexus_api_key, nexus_cookies, openvfs_dir, launch_mode, marketplace, tool_paths) |
-| `loom agents list / setup / remove / skill <dir>` | connect AI agents; export this skill |
+| `loom agents list / setup [--all] [--in windows\|wsl\|<distro>] / remove / skill <dir>` | connect AI agents on Windows and in WSL; export this skill |
 | `loom mcp` | MCP server on stdio |
 
 The workflows in the other references apply unchanged; only the syntax differs.

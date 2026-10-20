@@ -93,8 +93,8 @@ with a one-time backup) and installs the Loom skill in agents that read
 ![Agent setup](docs/screenshots/agents-wizard-choose.png)
 
 ```
-loom agents list                # installed agents and whether Loom is set up
-loom agents setup --all         # or: loom agents setup claude-code codex
+loom agents list                # agents on Windows and in each WSL distro, and whether Loom is set up
+loom agents setup --all         # everywhere at once; or: loom agents setup claude-code --in wsl
 loom agents remove cursor
 loom agents skill <dir>         # write the skill folder, e.g. to upload elsewhere
 ```
@@ -107,7 +107,9 @@ an agent can go from "install these mods" to a working, doctor-clean setup witho
 touching the game folder. `SKILL.md` is a short entry point; the agent reads
 `references/` (mods, FOMOD, big installs, doctor, plugins, tools, CLI, other modifications) only when the
 task needs it. Sources: [`crates/loom-core/assets/skill`](crates/loom-core/assets/skill).
-Re-run `loom agents setup` after updating Loom to refresh the installed copy.
+Agents inside WSL are configured from Windows (`--in wsl`, or automatically with `--all`):
+Loom writes into the distro's home and starts as `/mnt/c/.../loom.exe mcp` through WSL's interop, so
+it works with the Windows Loom library. Re-run `loom agents setup` after updating Loom to refresh the installed copy.
 
 Any other MCP client can run `loom mcp` (or `loom-desktop.exe mcp`) on stdio.
 

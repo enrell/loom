@@ -3,8 +3,19 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+/// Whether `path` is inside a WSL distribution (`\\wsl.localhost\…`, `\\wsl$\…`).
+pub fn is_wsl_path(path: &Path) -> bool {
+    path.to_string_lossy().to_ascii_lowercase().starts_with(r"\\wsl")
+}
+
 /// Writes via a temporary sibling + rename, so readers never see half a file.
+/// A file that already exists inside WSL is rewritten in place instead: a
+/// rename would replace its owner and permissions (agents keep private
+/// settings there) with ones Windows chooses.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if is_wsl_path(path) && path.is_file() {
+        return std::fs::write(path, bytes);
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

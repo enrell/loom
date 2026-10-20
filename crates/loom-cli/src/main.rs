@@ -311,18 +311,27 @@ enum OverwriteCmd {
 
 #[derive(Subcommand)]
 enum AgentsCmd {
-    /// Known agents: installed or not, and whether Loom is set up in each.
+    /// Known agents on Windows and in each WSL distribution: installed or not,
+    /// and whether Loom is set up in each.
     List,
-    /// Register Loom's MCP server (and skill) in agents.
+    /// Register Loom's MCP server (and skill) in agents, on Windows and in WSL.
     Setup {
         /// Agent ids (see `loom agents list`).
         ids: Vec<String>,
-        /// Every installed agent.
+        /// Every installed agent, wherever it runs.
         #[arg(long)]
         all: bool,
+        /// Only there: `windows`, `wsl` (every distribution) or a distribution's name.
+        #[arg(long = "in")]
+        location: Option<String>,
     },
     /// Remove Loom's MCP server and skill from an agent.
-    Remove { id: String },
+    Remove {
+        id: String,
+        /// Only there: `windows`, `wsl` or a distribution's name.
+        #[arg(long = "in")]
+        location: Option<String>,
+    },
     /// Write the Loom skill folder (<dir>/loom/SKILL.md), e.g. to upload elsewhere.
     Skill { dir: PathBuf },
 }
@@ -1120,37 +1129,35 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
         },
 
         Command::Agents(cmd) => {
-            use loom_core::agents::{self, AgentEnv, McpCommand};
-            let env = AgentEnv::system();
+            use loom_core::agents::{self, McpCommand};
             match cmd {
                 AgentsCmd::List => {
-                    let list = agents::list(&env);
-                    let text = list
-                        .iter()
-                        .map(|a| {
-                            let state = if !a.installed {
-                                format!("not installed — {}", a.install)
-                            } else if a.mcp {
-                                format!("set up{}", if a.skill == Some(false) { " (skill missing)" } else { "" })
-                            } else {
-                                "installed, not set up".into()
-                            };
-                            format!("{:<15} {:<20} {state}", a.id, a.name)
-                        })
-                        .collect::<Vec<_>>()
-                        .join(
-                            "
-",
-                        );
-                    Out::new(&list, text)
+                    let mut list = Vec::new();
+                    for env in agents::environments(None)? {
+                        list.extend(agents::list(&env));
+                    }
+                    let places: std::collections::BTreeSet<&str> = list.iter().map(|a| a.location.as_str()).collect();
+                    let several = places.len() > 1;
+                    let mut lines = Vec::new();
+                    let mut current = "";
+                    for a in &list {
+                        if several && a.location != current {
+                            current = &a.location;
+                            lines.push(format!("{current}:"));
+                        }
+                        let state = if !a.installed {
+                            format!("not installed — {}", a.install)
+                        } else if a.mcp {
+                            format!("set up{}", if a.skill == Some(false) { " (skill missing)" } else { "" })
+                        } else {
+                            "installed, not set up".into()
+                        };
+                        lines.push(format!("{}{:<15} {:<20} {state}", if several { "  " } else { "" }, a.id, a.name));
+                    }
+                    Out::new(&list, lines.join("\n"))
                 }
-                AgentsCmd::Setup { ids, all } => {
-                    let ids: Vec<String> = if all {
-                        agents::list(&env).into_iter().filter(|a| a.installed).map(|a| a.id.to_owned()).collect()
-                    } else {
-                        ids
-                    };
-                    if ids.is_empty() {
+                AgentsCmd::Setup { ids, all, location } => {
+                    if ids.is_empty() && !all {
                         return Err(Error::invalid("name agents to set up (see `loom agents list`) or pass --all"));
                     }
                     let exe = std::env::current_exe()
@@ -1158,27 +1165,57 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                     let mcp = McpCommand::for_exe(exe, loom.home());
                     let mut reports = Vec::new();
                     let mut lines = Vec::new();
-                    for id in &ids {
-                        let r = agents::setup(&env, id, &mcp)?;
-                        lines.push(format!(
-                            "{id}: MCP server registered in {}{}",
-                            r.config_path.display(),
-                            r.skill_path.as_ref().map(|p| format!("; skill in {}", p.display())).unwrap_or_default()
+                    for env in agents::environments(location.as_deref())? {
+                        let status = agents::list(&env);
+                        let installed = |id: &str| status.iter().any(|a| a.id == id && a.installed);
+                        // Agents named outright are set up on this machine as before; in
+                        // WSL only where they are installed, unless that place was asked for.
+                        let targets: Vec<String> = if all {
+                            status.iter().filter(|a| a.installed).map(|a| a.id.to_owned()).collect()
+                        } else {
+                            ids.iter()
+                                .filter(|id| env.wsl.is_none() || location.is_some() || installed(id))
+                                .cloned()
+                                .collect()
+                        };
+                        for id in targets {
+                            let r = agents::setup(&env, &id, &mcp)?;
+                            lines.push(format!(
+                                "{}: {id}: MCP server registered in {}{}",
+                                r.location,
+                                r.config_path.display(),
+                                r.skill_path
+                                    .as_ref()
+                                    .map(|p| format!("; skill in {}", p.display()))
+                                    .unwrap_or_default()
+                            ));
+                            reports.push(r);
+                        }
+                    }
+                    if reports.is_empty() {
+                        return Err(Error::invalid(
+                            "none of those agents is installed here or in WSL (see `loom agents list`)",
                         ));
-                        reports.push(r);
                     }
                     lines.push("Restart the agents to pick up Loom.".into());
-                    Out::new(
-                        &reports,
-                        lines.join(
-                            "
-",
-                        ),
-                    )
+                    Out::new(&reports, lines.join("\n"))
                 }
-                AgentsCmd::Remove { id } => {
-                    agents::remove(&env, &id)?;
-                    Out::ok(format!("removed Loom from {id}"))
+                AgentsCmd::Remove { id, location } => {
+                    let mut removed = Vec::new();
+                    for env in agents::environments(location.as_deref())? {
+                        let here = agents::list(&env).into_iter().find(|a| a.id == id);
+                        if env.wsl.is_none()
+                            || location.is_some()
+                            || here.is_some_and(|a| a.mcp || a.skill == Some(true))
+                        {
+                            agents::remove(&env, &id)?;
+                            removed.push(env.label);
+                        }
+                    }
+                    Out::new(
+                        json!({ "removed_from": removed }),
+                        format!("removed Loom from {id} ({})", removed.join(", ")),
+                    )
                 }
                 AgentsCmd::Skill { dir } => {
                     let p = agents::export_skill(&dir)?;
