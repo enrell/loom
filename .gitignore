@@ -13,3 +13,4 @@ tools/edge-anon/shots/
 # rust probe secrets/target
 cf.env
 **/target/
+/.xwin-cache
