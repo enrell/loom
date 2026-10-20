@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use loom_core::launch::{LaunchOptions, Mode};
 use loom_core::mods::InstallOptions;
+use loom_core::nexus::{DownloadOptions, InstallRequest};
 use loom_core::{Error, Loom};
 use serde_json::{Value, json};
 
@@ -23,7 +24,11 @@ Mods are ordered: index 0 has the highest priority and wins file conflicts. \
 For games with a plugin load order, masters must load before the plugins that need them. \
 To fix a setup, call loom_doctor, apply the suggested fixes, and call loom_doctor again until it reports no errors. \
 Tools (translators, editors) run inside the game's virtual view and write into a 'Generated - <tool>' mod. \
-To download from Nexus Mods: loom_nexus_status, then loom_nexus_search (game id), loom_nexus_files for file ids, then loom_nexus_download (installs by default).";
+To download from Nexus Mods: loom_nexus_status, then loom_nexus_search (game id), loom_nexus_files for file ids, then loom_nexus_download (installs by default). \
+Several mods at once: loom_nexus_install_many with each mod's id and the name you expect, one call for the whole list. \
+loom_game_info reports the game's exact version and store: script extender mods ship one build per game version, and Loom already picks the build that fits (loom_nexus_files rates each file) and answers FOMOD installers by the game's version. \
+Installs report what was installed and which FOMOD answers were guessed; to change an answer use loom_fomod_options and loom_mod_reinstall with choices, never unpack archives or copy files by hand. \
+Check a setup with loom_doctor (it reads plugin DLLs and reports ones that will not load on this game version) before starting the game; loom_launch with timeout tests a start and returns the game's log findings.";
 
 type Handler = fn(&Loom, &Value) -> loom_core::Result<Value>;
 
@@ -72,6 +77,37 @@ fn to_json(v: impl serde::Serialize) -> loom_core::Result<Value> {
     Ok(serde_json::to_value(v).expect("serializable"))
 }
 
+fn download_options(args: &Value) -> DownloadOptions {
+    DownloadOptions {
+        install: args.get("install").and_then(Value::as_bool).unwrap_or(true),
+        choices: strings(args, "choices"),
+        no_fomod: args.get("no_fomod").and_then(Value::as_bool).unwrap_or(false),
+        expect: opt_str(args, "expect").map(String::from).filter(|s| !s.trim().is_empty()),
+    }
+}
+
+fn install_requests(args: &Value) -> loom_core::Result<Vec<InstallRequest>> {
+    let items = args
+        .get("mods")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Error::invalid("missing argument \"mods\": a list of {mod_id, expect}"))?;
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            Ok(InstallRequest {
+                mod_id: item
+                    .get("mod_id")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| Error::invalid(format!("mods[{i}] needs an integer mod_id")))?,
+                file_id: item.get("file_id").and_then(Value::as_u64),
+                expect: item.get("expect").and_then(Value::as_str).map(String::from),
+                choices: strings(item, "choices"),
+            })
+        })
+        .collect()
+}
+
 fn mode(args: &Value) -> loom_core::Result<Option<Mode>> {
     opt_str(args, "mode").map(str::parse).transpose()
 }
@@ -100,6 +136,7 @@ fn tools() -> Vec<Tool> {
             handler: |l, a| {
                 let g = l.game(str_arg(a, "game")?)?;
                 Ok(json!({ "id": g.id(), "name": g.spec().name, "path": g.root(), "profile": g.active_profile(),
+                    "runtime": g.runtime(),
                     "plugin": g.plugin.lock, "executables": g.spec().executables, "has_load_order": g.has_load_order(),
                     "launch_mode": g.launch_mode(None) }))
             },
@@ -153,20 +190,87 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "loom_mod_install",
-            description: "Install a mod from an archive (.zip/.7z/.rar) or folder. Placed at the top of the active profile, enabled.",
+            description: "Install a mod from an archive (.zip/.7z/.rar) or folder. Placed at the top of the active profile, enabled. An archive with a FOMOD installer is installed through it, answered by the game's version; the result lists what was chosen and which answers were guesses.",
             params: &[
                 GAME,
                 ("source", "string", "Archive or folder path", true),
                 ("name", "string", "Mod name (default: archive name)", false),
                 ("replace", "boolean", "Replace an existing mod of that name", false),
+                (
+                    "choices",
+                    "array",
+                    "FOMOD answers: option names, or \"Group > Option\" (see loom_fomod_options)",
+                    false,
+                ),
+                ("no_fomod", "boolean", "Ignore a FOMOD installer and lay the archive out by its folders", false),
             ],
             handler: |l, a| {
                 let opts = InstallOptions {
                     name: opt_str(a, "name").map(String::from),
                     replace: a.get("replace").and_then(Value::as_bool).unwrap_or(false),
+                    choices: strings(a, "choices"),
+                    no_fomod: a.get("no_fomod").and_then(Value::as_bool).unwrap_or(false),
                     ..InstallOptions::default()
                 };
                 to_json(l.game(str_arg(a, "game")?)?.install_mod(std::path::Path::new(str_arg(a, "source")?), &opts)?)
+            },
+        },
+        Tool {
+            name: "loom_fomod_options",
+            description: "The questions of an archive's FOMOD installer (steps, groups, options with the installer's own descriptions and how each fits this game) and the answers that would be used: the installer's recommendations for this game version, else the option whose text matches the version, else the first (marked ambiguous). Pass choices to preview other answers. Give either source (archive or folder) or mod (an installed mod, from its archive).",
+            params: &[
+                GAME,
+                ("source", "string", "Archive or folder path", false),
+                ("mod", "string", "Installed mod name (uses the archive it came from)", false),
+                ("choices", "array", "Answers to apply: option names, or \"Group > Option\"", false),
+            ],
+            handler: |l, a| {
+                let g = l.game(str_arg(a, "game")?)?;
+                let choices = strings(a, "choices");
+                let outcome = match (opt_str(a, "source"), opt_str(a, "mod")) {
+                    (Some(s), _) => g.fomod_options(std::path::Path::new(s), &choices)?,
+                    (None, Some(m)) => g.fomod_options_for_mod(m, &choices)?,
+                    (None, None) => return Err(Error::invalid("pass source (an archive) or mod (an installed mod)")),
+                };
+                Ok(match outcome {
+                    Some(o) => {
+                        json!({ "installer": true, "name": o.name, "steps": o.steps, "unused_choices": o.unused_choices })
+                    }
+                    None => json!({ "installer": false }),
+                })
+            },
+        },
+        Tool {
+            name: "loom_mod_reinstall",
+            description: "Install a mod again from the archive it came from (downloaded again from Nexus when the archive is gone), keeping its place in the profile. This is how a FOMOD is answered differently: pass choices.",
+            params: &[
+                GAME,
+                ("name", "string", "Installed mod name", true),
+                ("choices", "array", "FOMOD answers: option names, or \"Group > Option\"", false),
+                ("no_fomod", "boolean", "Ignore a FOMOD installer and lay the archive out by its folders", false),
+            ],
+            handler: |l, a| {
+                to_json(l.reinstall_mod(
+                    str_arg(a, "game")?,
+                    str_arg(a, "name")?,
+                    &strings(a, "choices"),
+                    a.get("no_fomod").and_then(Value::as_bool).unwrap_or(false),
+                    &mut |_, _| {},
+                )?)
+            },
+        },
+        Tool {
+            name: "loom_mod_files",
+            description: "The files of an installed mod (paths relative to the game folder), optionally only those matching filter (a *.dll style pattern, or part of a path). Use this instead of a shell to check what a mod contains.",
+            params: &[
+                GAME,
+                ("name", "string", "Mod name", true),
+                ("filter", "string", "Pattern like *.dll, or part of a path", false),
+                ("limit", "integer", "At most this many files (default 100)", false),
+            ],
+            handler: |l, a| {
+                let limit = a.get("limit").and_then(Value::as_u64).map_or(100, |n| n as usize);
+                to_json(l.game(str_arg(a, "game")?)?.mod_files(str_arg(a, "name")?, opt_str(a, "filter"), limit)?)
             },
         },
         Tool {
@@ -298,18 +402,20 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "loom_launch",
-            description: "Start the game with the active profile and wait until it exits. Only when the user asked to play.",
+            description: "Start the game with the active profile and wait until it exits (and until everything it started from the virtual view exits, so launchers like a script extender's loader work). Only when the user asked to play, or to test a setup: with timeout the game is stopped after that many seconds. The result includes the logs written during the run with the lines that look like problems (disabled or incompatible plugins, errors); a game that loads many mods can take minutes to reach its menu, so use a timeout of several minutes.",
             params: &[
                 GAME,
                 ("exe", "string", "Executable id (default: the game's default)", false),
                 ("args", "array", "Arguments", false),
                 ("mode", "string", "mount or hook", false),
+                ("timeout", "integer", "Stop the game after this many seconds and report", false),
             ],
             handler: |l, a| {
                 let opts = LaunchOptions {
                     exe: opt_str(a, "exe").map(String::from),
                     args: strings(a, "args"),
                     mode: mode(a)?,
+                    timeout: a.get("timeout").and_then(Value::as_u64).map(std::time::Duration::from_secs),
                 };
                 to_json(l.game(str_arg(a, "game")?)?.launch(&opts)?)
             },
@@ -335,9 +441,16 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "loom_nexus_files",
-            description: "A Nexus mod's info and files, with the file ids loom_nexus_download takes.",
-            params: &[GAME, ("mod_id", "integer", "Nexus mod id", true)],
-            handler: |l, a| to_json(l.nexus_files(str_arg(a, "game")?, u64_arg(a, "mod_id")?)?),
+            description: "A Nexus mod's current files with plain-text descriptions, each rated against this game's exact version and store (fit: match or mismatch, and why), and the file loom_nexus_download takes without a file_id. Archived, removed and old files are left out unless all is true.",
+            params: &[
+                GAME,
+                ("mod_id", "integer", "Nexus mod id", true),
+                ("all", "boolean", "Include archived, removed and old files", false),
+            ],
+            handler: |l, a| {
+                let all = a.get("all").and_then(Value::as_bool).unwrap_or(false);
+                to_json(l.nexus_file_list(str_arg(a, "game")?, u64_arg(a, "mod_id")?, all)?)
+            },
         },
         Tool {
             name: "loom_nexus_mod",
@@ -357,28 +470,45 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "loom_nexus_download",
-            description: "Download a mod from Nexus Mods into the game and install it (downloads only with install=false). Pass either url (https://www.nexusmods.com/<domain>/mods/<id> or nxm://...) or (game + mod_id). Uses the newest main file unless file_id is given. Automatically generates the signed nxm:// link and downloads via API key or captured session.",
+            description: "Download a mod from Nexus Mods into the game and install it (downloads only with install=false). Pass either url (https://www.nexusmods.com/<domain>/mods/<id> or nxm://...) or (game + mod_id). Without file_id it takes the current main file that fits this game's version and store, else the newest main file. Pass expect (the mod's name) to be refused, before anything is downloaded, when the id turns out to be another mod. Archives are named <mod>-<id>-<file> and reused when already downloaded. FOMOD installers are answered by the game's version; pass choices to answer differently.",
             params: &[
                 ("game", "string", "Game id, e.g. skyrimse (optional when url is given)", false),
                 ("mod_id", "integer", "Nexus mod id (optional when url is given)", false),
                 ("url", "string", "Nexus mod page URL or nxm:// link", false),
-                ("file_id", "integer", "File to download (default: the newest main file)", false),
+                ("file_id", "integer", "File to download (default: the one that fits the game)", false),
                 ("install", "boolean", "Install after downloading (default true)", false),
+                (
+                    "expect",
+                    "string",
+                    "The mod's name; refuse the download when the page title does not contain it",
+                    false,
+                ),
+                ("choices", "array", "FOMOD answers: option names, or \"Group > Option\"", false),
+                ("no_fomod", "boolean", "Ignore a FOMOD installer and lay the archive out by its folders", false),
             ],
             handler: |l, a| {
                 let file_id = a.get("file_id").and_then(Value::as_u64);
-                let install = a.get("install").and_then(Value::as_bool).unwrap_or(true);
+                let opts = download_options(a);
                 if let Some(url) = opt_str(a, "url").filter(|u| !u.trim().is_empty()) {
-                    to_json(l.nexus_download_url(url, file_id, install, &mut |_, _| {})?)
+                    to_json(l.nexus_download_url_with(url, file_id, &opts, &mut |_, _| {})?)
                 } else {
-                    to_json(l.nexus_download(
+                    to_json(l.nexus_download_with(
                         str_arg(a, "game")?,
                         u64_arg(a, "mod_id")?,
                         file_id,
-                        install,
+                        &opts,
                         &mut |_, _| {},
                     )?)
                 }
+            },
+        },
+        Tool {
+            name: "loom_nexus_install_many",
+            description: "Download and install several Nexus mods in one call. Each item is {mod_id, expect (the mod's name, checked before downloading), file_id?, choices?}. A failing item does not stop the others, except a failure that would hit them all (no credentials, a Cloudflare block, a full disk): then the rest are reported skipped. Prefer this to many loom_nexus_download calls; follow with one loom_load_order_sort and loom_doctor.",
+            params: &[GAME, ("mods", "install_requests", "Mods to install, in order", true)],
+            handler: |l, a| {
+                let requests = install_requests(a)?;
+                to_json(l.nexus_install_many(str_arg(a, "game")?, &requests, &mut |_, _, _| {})?)
             },
         },
         Tool {
@@ -387,14 +517,27 @@ fn tools() -> Vec<Tool> {
             params: &[
                 ("url", "string", "nxm:// link", true),
                 ("install", "boolean", "Install after downloading (default true)", false),
+                (
+                    "expect",
+                    "string",
+                    "The mod's name; refuse the download when the page title does not contain it",
+                    false,
+                ),
+                ("choices", "array", "FOMOD answers: option names, or \"Group > Option\"", false),
             ],
-            handler: |l, a| {
-                to_json(l.handle_nxm(
-                    str_arg(a, "url")?,
-                    a.get("install").and_then(Value::as_bool).unwrap_or(true),
-                    &mut |_, _| {},
-                )?)
-            },
+            handler: |l, a| to_json(l.handle_nxm_with(str_arg(a, "url")?, &download_options(a), &mut |_, _| {})?),
+        },
+        Tool {
+            name: "loom_downloads",
+            description: "Archives in the game's downloads folder, largest first, with the mods installed from each.",
+            params: &[GAME],
+            handler: |l, a| to_json(l.game(str_arg(a, "game")?)?.downloads()?),
+        },
+        Tool {
+            name: "loom_downloads_clean",
+            description: "Delete every archive in the downloads folder to free disk space. Installed mods are untouched; a mod that needs its archive again (loom_mod_reinstall) downloads it again.",
+            params: &[GAME],
+            handler: |l, a| to_json(l.game(str_arg(a, "game")?)?.clean_downloads()?),
         },
     ]
 }
@@ -406,6 +549,18 @@ fn schema(t: &Tool) -> Value {
         let mut p = json!({ "type": ty, "description": desc });
         if *ty == "array" {
             p["items"] = json!({ "type": "string" });
+        } else if *ty == "install_requests" {
+            p["type"] = json!("array");
+            p["items"] = json!({
+                "type": "object",
+                "properties": {
+                    "mod_id": { "type": "integer", "description": "Nexus mod id" },
+                    "expect": { "type": "string", "description": "The mod's name; the install is refused if the page title does not contain it" },
+                    "file_id": { "type": "integer", "description": "File to download (default: the one that fits the game)" },
+                    "choices": { "type": "array", "items": { "type": "string" }, "description": "FOMOD answers" },
+                },
+                "required": ["mod_id"],
+            });
         }
         props.insert((*name).into(), p);
         if *req {
@@ -507,5 +662,49 @@ mod tests {
         assert_eq!(bad["result"]["isError"], true);
         let unknown = handle(&home, &json!({ "jsonrpc": "2.0", "id": 5, "method": "nope" })).unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn the_new_tools_have_usable_schemas() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().to_path_buf();
+        let list = handle(&home, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).unwrap();
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("no tool {name}"));
+        for name in [
+            "loom_fomod_options",
+            "loom_mod_reinstall",
+            "loom_mod_files",
+            "loom_nexus_install_many",
+            "loom_downloads",
+            "loom_downloads_clean",
+        ] {
+            assert_eq!(tool(name)["inputSchema"]["type"], "object");
+        }
+        // A list of mods is an array of objects, with the mod id required in each.
+        let mods = &tool("loom_nexus_install_many")["inputSchema"]["properties"]["mods"];
+        assert_eq!(mods["type"], "array");
+        assert_eq!(mods["items"]["type"], "object");
+        assert_eq!(mods["items"]["required"], json!(["mod_id"]));
+        assert_eq!(mods["items"]["properties"]["choices"]["items"]["type"], "string");
+        assert_eq!(tool("loom_nexus_install_many")["inputSchema"]["required"], json!(["game", "mods"]));
+        // Answers, name checks and timeouts are offered where they matter.
+        for (name, param) in [
+            ("loom_mod_install", "choices"),
+            ("loom_nexus_download", "expect"),
+            ("loom_nexus_download", "choices"),
+            ("loom_nexus_files", "all"),
+            ("loom_launch", "timeout"),
+        ] {
+            assert!(tool(name)["inputSchema"]["properties"].get(param).is_some(), "{name} lacks {param}");
+        }
+        // Bad calls are errors the agent can read, not crashes.
+        let call = |name: &str, args: Value| {
+            handle(&home, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap()
+        };
+        let bad = call("loom_nexus_install_many", json!({ "game": "nope", "mods": [{ "expect": "x" }] }));
+        assert_eq!(bad["result"]["isError"], true);
+        let none = call("loom_fomod_options", json!({ "game": "nope" }));
+        assert_eq!(none["result"]["isError"], true);
     }
 }

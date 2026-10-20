@@ -29,5 +29,11 @@ profile's mods projected by the VFS.
   `loom launch skyrimse --exe skse`). The default exe starts the vanilla game.
 - Launch modes: `mount` (WinFsp) or `hook` (openvfs injection); the default
   works for most setups.
+- `loom_launch` waits for the program and for everything it started from the
+  virtual view, so a launcher that exits after starting the game (SKSE's
+  loader) works. With `timeout` (seconds) it stops the game and returns, and the
+  result lists the logs written during the run with the problem lines
+  (`references/doctor.md`, "Testing a start"). Do this to test a setup; it
+  needs the user to have asked for the test or to play.
 - After a launch, files the game wrote are in the profile's overwrite folder
   (`references/other-modifications.md`).

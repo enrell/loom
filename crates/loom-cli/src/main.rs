@@ -4,6 +4,7 @@
 //! format agents and scripts should use). Errors exit with status 1; with
 //! `--json` they print `{"error": "..."}`.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -59,10 +60,16 @@ enum Command {
         /// mount (WinFsp) or hook (openvfs injection).
         #[arg(long)]
         mode: Option<String>,
+        /// Stop the game after this many seconds and report its log findings.
+        #[arg(long)]
+        timeout: Option<u64>,
         /// Arguments passed to the game.
         #[arg(last = true)]
         args: Vec<String>,
     },
+    /// The archives in a game's downloads folder.
+    #[command(subcommand)]
+    Downloads(DownloadsCmd),
     /// Companion tools (translators, editors, patchers).
     #[command(subcommand)]
     Tool(ToolCmd),
@@ -177,7 +184,8 @@ enum ModCmd {
     List {
         game: String,
     },
-    /// Install an archive (.zip, .7z, .rar) or a folder.
+    /// Install an archive (.zip, .7z, .rar) or a folder. A FOMOD installer in
+    /// it is answered by the game's version; `--choice` answers it differently.
     Install {
         game: String,
         source: PathBuf,
@@ -185,6 +193,42 @@ enum ModCmd {
         name: Option<String>,
         #[arg(long)]
         replace: bool,
+        /// A FOMOD answer: an option name, or "Group > Option" (repeatable).
+        #[arg(long = "choice")]
+        choices: Vec<String>,
+        /// Ignore a FOMOD installer and lay the archive out by its folders.
+        #[arg(long)]
+        no_fomod: bool,
+    },
+    /// The questions of an archive's FOMOD installer and the answers that would be used.
+    Fomod {
+        game: String,
+        /// Archive or folder.
+        source: Option<PathBuf>,
+        /// An installed mod, read from the archive it came from.
+        #[arg(long = "mod")]
+        mod_name: Option<String>,
+        #[arg(long = "choice")]
+        choices: Vec<String>,
+    },
+    /// Install a mod again from its archive (downloaded again if gone), keeping its place.
+    Reinstall {
+        game: String,
+        name: String,
+        #[arg(long = "choice")]
+        choices: Vec<String>,
+        #[arg(long)]
+        no_fomod: bool,
+    },
+    /// The files of an installed mod.
+    Files {
+        game: String,
+        name: String,
+        /// A pattern like *.dll, or part of a path.
+        #[arg(long)]
+        filter: Option<String>,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
     },
     Remove {
         game: String,
@@ -301,8 +345,16 @@ enum NexusCmd {
         #[arg(long, default_value_t = 10)]
         count: usize,
     },
-    /// A Nexus mod's info and files.
-    Files { game: String, mod_id: u64 },
+    /// A Nexus mod's current files, rated against the game's version.
+    Files {
+        game: String,
+        mod_id: u64,
+        /// Include archived, removed and old files.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Install several mods from a JSON file: [{"mod_id": 266, "expect": "Unofficial Skyrim Special Edition Patch"}, …].
+    InstallMany { game: String, file: PathBuf },
     /// Structured details of a Nexus mod (README/description, requirements, tags and files).
     /// Pass `<url>` or `<game> <mod_id>`.
     Info {
@@ -323,7 +375,24 @@ enum NexusCmd {
         /// Only download into the game's downloads folder.
         #[arg(long)]
         no_install: bool,
+        /// The mod's name; refuse the download if the page title does not contain it.
+        #[arg(long)]
+        expect: Option<String>,
+        /// A FOMOD answer: an option name, or "Group > Option" (repeatable).
+        #[arg(long = "choice")]
+        choices: Vec<String>,
+        /// Ignore a FOMOD installer.
+        #[arg(long)]
+        no_fomod: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum DownloadsCmd {
+    /// Archives, largest first, with the mods installed from each.
+    List { game: String },
+    /// Delete every archive (mods stay installed).
+    Clean { game: String },
 }
 
 fn main() -> ExitCode {
@@ -553,7 +622,7 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                     "id": g.id(), "name": spec.name, "path": g.root(), "profile": g.active_profile(),
                     "plugin": g.plugin.lock.id, "plugin_version": g.plugin.manifest.plugin.version,
                     "nexus_domain": spec.nexus_domain, "executables": spec.executables,
-                    "load_order": spec.load_order.is_some(), "launch_mode": mode,
+                    "runtime": g.runtime(), "load_order": spec.load_order.is_some(), "launch_mode": mode,
                 });
                 let exes = spec
                     .executables
@@ -562,10 +631,11 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                     .collect::<Vec<_>>()
                     .join("\n");
                 let text = format!(
-                    "{} ({})\n  folder:  {}\n  profile: {}\n  plugin:  {} {}\n  launch:  {mode:?}\nexecutables:\n{exes}",
+                    "{} ({})\n  folder:  {}\n  version: {}\n  profile: {}\n  plugin:  {} {}\n  launch:  {mode:?}\nexecutables:\n{exes}",
                     spec.name,
                     g.id(),
                     g.root().display(),
+                    g.runtime().describe(),
                     g.active_profile(),
                     g.plugin.lock.id,
                     g.plugin.manifest.plugin.version
@@ -619,12 +689,66 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                     .join("\n");
                 Out::new(&mods, if text.is_empty() { "no mods installed".into() } else { text })
             }
-            ModCmd::Install { game, source, name, replace } => {
-                let r = loom
-                    .game(&game)?
-                    .install_mod(&source, &InstallOptions { name, replace, ..InstallOptions::default() })?;
-                let text = format!("installed {} ({} files)\n  {}", r.name, r.files, r.layout.join("\n  "));
-                Out::new(&r, text)
+            ModCmd::Install { game, source, name, replace, choices, no_fomod } => {
+                let r = loom.game(&game)?.install_mod(
+                    &source,
+                    &InstallOptions { name, replace, choices, no_fomod, ..InstallOptions::default() },
+                )?;
+                Out::new(&r, install_text(&r))
+            }
+            ModCmd::Fomod { game, source, mod_name, choices } => {
+                let g = loom.game(&game)?;
+                let outcome = match (&source, &mod_name) {
+                    (Some(s), _) => g.fomod_options(s, &choices)?,
+                    (None, Some(m)) => g.fomod_options_for_mod(m, &choices)?,
+                    (None, None) => return Err(Error::invalid("pass an archive or folder, or --mod <installed mod>")),
+                };
+                match outcome {
+                    None => Out::new(json!({ "installer": false }), "no FOMOD installer in it"),
+                    Some(o) => {
+                        let mut lines = vec![format!("FOMOD installer: {}", o.name)];
+                        for s in &o.steps {
+                            lines.push(format!("step {:?}", s.name));
+                            for gr in &s.groups {
+                                lines.push(format!(
+                                    "  group {:?} ({:?}){}",
+                                    gr.name,
+                                    gr.kind,
+                                    if gr.ambiguous {
+                                        "  — nothing tells the options apart; the first is used"
+                                    } else {
+                                        ""
+                                    }
+                                ));
+                                for opt in &gr.options {
+                                    let why = opt.why.as_ref().map(|w| format!("  [{w}]")).unwrap_or_default();
+                                    lines.push(format!(
+                                        "    [{}] {}  ({:?}){why}",
+                                        if opt.selected { "x" } else { " " },
+                                        opt.name,
+                                        opt.kind
+                                    ));
+                                }
+                            }
+                        }
+                        Out::new(
+                            json!({ "installer": true, "name": o.name, "steps": o.steps, "unused_choices": o.unused_choices }),
+                            lines.join("\n"),
+                        )
+                    }
+                }
+            }
+            ModCmd::Reinstall { game, name, choices, no_fomod } => {
+                let r = loom.reinstall_mod(&game, &name, &choices, no_fomod, &mut |_, _| {})?;
+                Out::new(&r, install_text(&r))
+            }
+            ModCmd::Files { game, name, filter, limit } => {
+                let f = loom.game(&game)?.mod_files(&name, filter.as_deref(), limit)?;
+                let mut text = f.files.join("\n");
+                if f.total > f.files.len() {
+                    let _ = write!(text, "\n… {} more", f.total - f.files.len());
+                }
+                Out::new(&f, if f.files.is_empty() { "no files".into() } else { text })
             }
             ModCmd::Remove { game, name } => {
                 loom.game(&game)?.remove_mod(&name)?;
@@ -737,18 +861,56 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
             Out { failed: errors > 0, ..Out::new(&problems, text) }
         }
 
-        Command::Launch { game, exe, mode: m, args } => {
+        Command::Launch { game, exe, mode: m, timeout, args } => {
             let g = loom.game(&game)?;
-            let r = g.launch(&LaunchOptions { exe, args, mode: mode(m.as_ref())? })?;
-            let text = format!(
-                "{} exited with {} ({:?} mode); {} new file(s) captured in the overwrite folder",
+            let r = g.launch(&LaunchOptions {
+                exe,
+                args,
+                mode: mode(m.as_ref())?,
+                timeout: timeout.map(std::time::Duration::from_secs),
+            })?;
+            let mut text = format!(
+                "{} {} ({:?} mode); {} new file(s) captured in the overwrite folder",
                 r.program.display(),
-                r.exit_code.map_or("no code".into(), |c| c.to_string()),
+                if r.timed_out {
+                    "was stopped at the timeout".to_owned()
+                } else {
+                    format!("exited with {}", r.exit_code.map_or("no code".into(), |c| c.to_string()))
+                },
                 r.mode,
                 r.captured
             );
+            for log in &r.logs {
+                let _ = write!(text, "\n{} ({} bytes)", log.path.display(), log.bytes);
+                for f in &log.findings {
+                    let _ = write!(text, "\n  ! {f}");
+                }
+            }
             Out::new(&r, text)
         }
+
+        Command::Downloads(cmd) => match cmd {
+            DownloadsCmd::List { game } => {
+                let d = loom.game(&game)?.downloads()?;
+                let text = d
+                    .iter()
+                    .map(|e| {
+                        let used = if e.used_by.is_empty() {
+                            String::new()
+                        } else {
+                            format!("  ← {}", e.used_by.join(", "))
+                        };
+                        format!("{:>9}  {}{used}", mb(e.bytes), e.file)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Out::new(&d, if text.is_empty() { "no downloads".into() } else { text })
+            }
+            DownloadsCmd::Clean { game } => {
+                let c = loom.game(&game)?.clean_downloads()?;
+                Out::new(&c, format!("removed {} archive(s), freeing {}", c.removed, mb(c.bytes)))
+            }
+        },
 
         Command::Tool(cmd) => match cmd {
             ToolCmd::List { game } => {
@@ -834,24 +996,75 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                 };
                 Out::new(&found, text)
             }
-            NexusCmd::Files { game, mod_id } => {
-                let m = loom.nexus_files(&game, mod_id)?;
+            NexusCmd::Files { game, mod_id, all } => {
+                let m = loom.nexus_file_list(&game, mod_id, all)?;
                 let mut lines = vec![format!(
-                    "{} ({}) — mod {mod_id}, {} files",
+                    "{} ({}) — mod {mod_id}; game {}",
                     m.mod_info.name,
                     m.mod_info.version.as_deref().unwrap_or("?"),
-                    m.files.len()
+                    m.runtime.describe()
                 )];
                 for f in &m.files {
+                    let mark = match f.fit.as_ref().map(|x| x.verdict) {
+                        Some(loom_core::runtime::Verdict::Match) => "fits",
+                        Some(loom_core::runtime::Verdict::Mismatch) => "not for this game",
+                        _ => "",
+                    };
                     lines.push(format!(
-                        "  {:<8} {:<13} {} {}",
+                        "{} {:<8} {:<9} {} {} {}",
+                        if m.recommended == Some(f.file_id) { "→" } else { " " },
                         f.file_id,
                         f.category,
-                        f.file_name,
-                        f.size.map_or(String::new(), mb)
+                        f.name,
+                        f.size.map_or(String::new(), mb),
+                        mark
                     ));
                 }
+                if m.hidden > 0 {
+                    lines.push(format!("  ({} archived/old file(s) hidden; --all shows them)", m.hidden));
+                }
                 Out::new(&m, lines.join("\n"))
+            }
+            NexusCmd::InstallMany { game, file } => {
+                let text = std::fs::read_to_string(&file)
+                    .map_err(|e| Error::invalid(format!("reading {}: {e}", file.display())))?;
+                let items: Vec<Value> = serde_json::from_str(&text)
+                    .map_err(|e| Error::invalid(format!("{} is not a JSON list: {e}", file.display())))?;
+                let requests = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        Ok(loom_core::nexus::InstallRequest {
+                            mod_id: v
+                                .get("mod_id")
+                                .and_then(Value::as_u64)
+                                .ok_or_else(|| Error::invalid(format!("item {i} needs an integer mod_id")))?,
+                            file_id: v.get("file_id").and_then(Value::as_u64),
+                            expect: v.get("expect").and_then(Value::as_str).map(String::from),
+                            choices: v
+                                .get("choices")
+                                .and_then(Value::as_array)
+                                .map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect())
+                                .unwrap_or_default(),
+                        })
+                    })
+                    .collect::<loom_core::Result<Vec<_>>>()?;
+                let json_mode = cli.json;
+                let results = loom.nexus_install_many(&game, &requests, &mut |id, done, total| {
+                    if !json_mode && done == total.unwrap_or(u64::MAX) {
+                        eprintln!("  downloaded mod {id} ({})", mb(done));
+                    }
+                })?;
+                let failed = results.iter().filter(|r| r.status != "installed").count();
+                let text = results
+                    .iter()
+                    .map(|r| match (&r.installed, &r.error) {
+                        (Some(i), _) => format!("installed  {:<8} {} ({} files)", r.mod_id, i.name, i.files),
+                        (None, e) => format!("{:<10} {:<8} {}", r.status, r.mod_id, e.as_deref().unwrap_or("")),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Out { failed: failed > 0, ..Out::new(&results, text) }
             }
             NexusCmd::Info { target, mod_id } => {
                 let m = match mod_id {
@@ -878,7 +1091,8 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                 }
                 Out::new(&m, lines.join("\n"))
             }
-            NexusCmd::Download { target, id, file_id, no_install } => {
+            NexusCmd::Download { target, id, file_id, no_install, expect, choices, no_fomod } => {
+                let opts = loom_core::nexus::DownloadOptions { install: !no_install, choices, no_fomod, expect };
                 let json_mode = cli.json;
                 let mut last = 0u64;
                 let mut progress = |done: u64, total: Option<u64>| {
@@ -891,11 +1105,11 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                     || target.starts_with("nexusmods.com/")
                     || target.starts_with("www.nexusmods.com/");
                 let r = if is_url {
-                    loom.nexus_download_url(&target, id.or(file_id), !no_install, &mut progress)?
+                    loom.nexus_download_url_with(&target, id.or(file_id), &opts, &mut progress)?
                 } else {
                     let mod_id =
                         id.ok_or_else(|| Error::invalid("missing <mod_id> (pass `<game> <mod_id>` or a mod URL)"))?;
-                    loom.nexus_download(&target, mod_id, file_id, !no_install, &mut progress)?
+                    loom.nexus_download_with(&target, mod_id, file_id, &opts, &mut progress)?
                 };
                 let text = match &r.installed {
                     Some(i) => format!("downloaded {} and installed {} ({})", r.archive.display(), i.name, r.via),
@@ -1009,4 +1223,25 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
             }
         },
     })
+}
+
+/// What an install did, for people: where files went and what a FOMOD asked.
+fn install_text(r: &loom_core::mods::Installed) -> String {
+    let mut lines = vec![format!("installed {} ({} files)", r.name, r.files)];
+    lines.extend(r.layout.iter().map(|l| format!("  {l}")));
+    if let Some(f) = &r.fomod {
+        lines.push(format!("FOMOD {:?}:", f.name));
+        lines.extend(f.chosen.iter().map(|c| format!("  + {c}")));
+        lines.extend(f.guessed.iter().map(|g| format!("  ? guessed, nothing told them apart — {g}")));
+        lines.extend(f.unused_choices.iter().map(|c| format!("  ! choice {c:?} matched nothing shown")));
+        lines.extend(f.missing.iter().map(|m| format!("  ! the archive has no {m}")));
+    }
+    lines.extend(r.warnings.iter().map(|w| format!("  ! {w}")));
+    if !r.contents.plugins.is_empty() {
+        lines.push(format!("plugins: {}", r.contents.plugins.join(", ")));
+    }
+    if !r.contents.dlls.is_empty() {
+        lines.push(format!("dlls: {}", r.contents.dlls.join(", ")));
+    }
+    lines.join("\n")
 }

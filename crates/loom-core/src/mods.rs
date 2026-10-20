@@ -88,6 +88,45 @@ pub struct Installed {
     /// How the archive was mapped (`"pack/Data" → Data`, …).
     pub layout: Vec<String>,
     pub replaced: bool,
+    /// What the archive's FOMOD installer was asked and what was answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fomod: Option<FomodSummary>,
+    /// What ended up in the mod, so nothing has to be listed afterwards.
+    pub contents: Contents,
+    /// Things that went differently than asked (an installer that was ignored…).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// The answers given to an archive's FOMOD installer.
+#[derive(Debug, Clone, Serialize)]
+pub struct FomodSummary {
+    pub name: String,
+    /// `Group: Option (why)` for every option installed.
+    pub chosen: Vec<String>,
+    /// Groups where nothing told the options apart and the first was used;
+    /// answer with `choices` (see `loom_fomod_options`) if that is wrong.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guessed: Vec<String>,
+    /// Choices that named options of steps that never showed up.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unused_choices: Vec<String>,
+    /// Files the installer listed that the archive doesn't have.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+}
+
+/// A short inventory of an installed mod.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Contents {
+    /// Folders (two levels) and root files.
+    pub top_level: Vec<String>,
+    /// Load-order plugin files (`.esp`, `.esm`, `.esl`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<String>,
+    /// Native plugins and libraries.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dlls: Vec<String>,
 }
 
 /// Options for [`Game::install_mod`].
@@ -96,6 +135,11 @@ pub struct InstallOptions {
     pub name: Option<String>,
     pub replace: bool,
     pub meta: ModMeta,
+    /// Answers for the archive's FOMOD installer: option names, or
+    /// `Group > Option`. Groups left out are decided automatically.
+    pub choices: Vec<String>,
+    /// Ignore a FOMOD installer and lay the archive out by its folders.
+    pub no_fomod: bool,
 }
 
 impl Game {
@@ -167,38 +211,9 @@ impl Game {
         }
         let staging = crate::plugins::tempdir(&mods)?;
         let built = crate::plugins::tempdir(&mods)?;
-        let result = (|| {
-            crate::archive::extract(source, &staging)?;
-            let plan = plan_layout(&staging, &self.spec().mods, &name);
-            let mut case = CaseMap::default();
-            case.learn_dir(self.root(), &self.spec().mods)?;
-            for other in list_names(&mods)? {
-                if other != name {
-                    case.learn_mod(&mods.join(other))?;
-                }
-            }
-            let mut files = 0;
-            for (from, prefix) in &plan.mappings {
-                for rel in fsx::walk_files(from).ctx(|| format!("reading {}", from.display()))? {
-                    let dest_rel = if prefix.is_empty() { rel.clone() } else { format!("{prefix}/{rel}") };
-                    let dest_rel = case.canonical(&dest_rel);
-                    let to = join_rel(&built, &dest_rel);
-                    if let Some(p) = to.parent() {
-                        std::fs::create_dir_all(p).ctx(|| format!("creating {}", p.display()))?;
-                    }
-                    std::fs::rename(join_rel(from, &rel), &to)
-                        .or_else(|_| std::fs::copy(join_rel(from, &rel), &to).map(|_| ()))
-                        .ctx(|| format!("placing {dest_rel}"))?;
-                    files += 1;
-                }
-            }
-            if files == 0 {
-                return Err(Error::invalid(format!("{} contains no files", source.display())));
-            }
-            Ok((files, plan.describe))
-        })();
+        let result = self.place_content(source, &staging, &built, &name, opts);
         let _ = std::fs::remove_dir_all(&staging);
-        let (files, layout) = match result {
+        let placed = match result {
             Ok(v) => v,
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&built);
@@ -215,7 +230,149 @@ impl Game {
         write_toml(&self.meta_path(&name), &meta)?;
         let active = self.active_profile().to_owned();
         self.for_each_profile(|p, profile| profile.insert(&name, p == active, 0))?;
-        Ok(Installed { name, files, layout, replaced })
+        Ok(Installed {
+            name,
+            files: placed.rels.len(),
+            layout: placed.layout,
+            replaced,
+            fomod: placed.fomod,
+            contents: placed.contents,
+            warnings: placed.warnings,
+        })
+    }
+
+    /// Extracts `source` into `staging` and places its content into `built`:
+    /// by the FOMOD installer when the archive has one, else by its folders.
+    fn place_content(
+        &self,
+        source: &Path,
+        staging: &Path,
+        built: &Path,
+        name: &str,
+        opts: &InstallOptions,
+    ) -> Result<Placed> {
+        crate::archive::extract(source, staging)?;
+        let spec = self.spec();
+        let mut case = CaseMap::default();
+        case.learn_dir(self.root(), &spec.mods)?;
+        for other in list_names(&self.mods_dir())? {
+            if other != name {
+                case.learn_mod(&self.mods_dir().join(other))?;
+            }
+        }
+        let mut placed = Placed::default();
+
+        let installer = if opts.no_fomod { None } else { crate::fomod::find(staging) };
+        if installer.is_none() && !opts.choices.is_empty() {
+            return Err(Error::invalid(
+                "choices were given but the archive has no FOMOD installer (fomod/ModuleConfig.xml)",
+            ));
+        }
+        if let Some(src) = installer {
+            match crate::fomod::load(&src.config) {
+                Ok(fomod) => {
+                    let outcome = fomod.resolve(&self.fomod_env(), &opts.choices)?;
+                    let mut missing = Vec::new();
+                    for c in &outcome.copies {
+                        let Some(from) = crate::paths::find_ci_path(&src.base, &c.from) else {
+                            missing.push(c.from.clone());
+                            continue;
+                        };
+                        if from.is_dir() {
+                            for rel in fsx::walk_files(&from).ctx(|| format!("reading {}", from.display()))? {
+                                let to = place_in_layout(&spec.mods, &join_prefix(&c.to, &rel));
+                                put(&mut placed, &mut case, built, &join_rel(&from, &rel), &to)?;
+                            }
+                        } else {
+                            let to = place_in_layout(&spec.mods, &c.to);
+                            put(&mut placed, &mut case, built, &from, &to)?;
+                        }
+                    }
+                    if placed.rels.is_empty() {
+                        placed.warnings.push(format!(
+                            "the FOMOD installer {:?} selected no files; the archive was laid out by its folders",
+                            fomod.name
+                        ));
+                    } else {
+                        missing.sort();
+                        missing.dedup();
+                        placed.layout.push(format!("FOMOD installer {:?}", fomod.name));
+                        placed.fomod = Some(FomodSummary {
+                            name: fomod.name.clone(),
+                            chosen: outcome.chosen(),
+                            guessed: outcome.ambiguous(),
+                            unused_choices: outcome.unused_choices.clone(),
+                            missing,
+                        });
+                    }
+                }
+                Err(e) if opts.choices.is_empty() => {
+                    placed.warnings.push(format!("the FOMOD installer was ignored: {e}"));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+
+        if placed.rels.is_empty() {
+            let plan = plan_layout(staging, &spec.mods, name);
+            for (from, prefix) in &plan.mappings {
+                for rel in fsx::walk_files(from).ctx(|| format!("reading {}", from.display()))? {
+                    put(&mut placed, &mut case, built, &join_rel(from, &rel), &join_prefix(prefix, &rel))?;
+                }
+            }
+            placed.layout.extend(plan.describe);
+        }
+        if placed.rels.is_empty() {
+            return Err(Error::invalid(format!("{} contains no files", source.display())));
+        }
+        placed.contents = self.contents_of(placed.rels.values());
+        Ok(placed)
+    }
+
+    /// What FOMOD conditions are evaluated against: the game's version and
+    /// the files the game or enabled mods provide.
+    pub(crate) fn fomod_env(&self) -> crate::fomod::Env<'_> {
+        let data = self.spec().mods.data_dir.trim_matches('/').to_owned();
+        crate::fomod::Env {
+            game_name: &self.spec().name,
+            runtime: self.runtime(),
+            has_file: Box::new(move |f: &str| self.provider_of(&join_prefix(&data, f)).is_some()),
+        }
+    }
+
+    /// A short inventory from the relative paths of a mod's files.
+    fn contents_of<'a>(&self, rels: impl Iterator<Item = &'a String>) -> Contents {
+        const CAP: usize = 16;
+        let plugin_ext: Vec<String> = self
+            .spec()
+            .load_order
+            .as_ref()
+            .map(|lo| lo.extensions.iter().map(|e| e.to_ascii_lowercase()).collect())
+            .unwrap_or_default();
+        let (mut top, mut plugins, mut dlls) = (BTreeMap::new(), Vec::new(), Vec::new());
+        for rel in rels {
+            let parts: Vec<&str> = rel.split('/').collect();
+            let shown =
+                if parts.len() <= 1 { rel.clone() } else { format!("{}/", parts[..parts.len().min(3) - 1].join("/")) };
+            top.entry(fold(&shown)).or_insert(shown);
+            let file = parts.last().copied().unwrap_or("");
+            let ext = file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+            if plugin_ext.contains(&ext) && parts.len() <= 2 {
+                plugins.push(file.to_owned());
+            } else if ext == "dll" {
+                dlls.push(file.to_owned());
+            }
+        }
+        let capped = |mut v: Vec<String>| {
+            v.sort_by_key(|s| s.to_lowercase());
+            let extra = v.len().saturating_sub(CAP);
+            v.truncate(CAP);
+            if extra > 0 {
+                v.push(format!("… and {extra} more"));
+            }
+            v
+        };
+        Contents { top_level: capped(top.into_values().collect()), plugins: capped(plugins), dlls: capped(dlls) }
     }
 
     /// Deletes a mod's folder and drops it from every profile.
@@ -256,8 +413,9 @@ impl Game {
         self.save_profile(&p)
     }
 
-    /// Files provided by more than one enabled mod, with the winner first.
-    pub fn conflicts(&self) -> Result<Vec<Conflict>> {
+    /// Every file the enabled mods provide, by lowercase path: the path as
+    /// written and the mods that have it, highest priority first.
+    pub(crate) fn file_providers(&self) -> Result<BTreeMap<String, (String, Vec<String>)>> {
         let profile = self.profile()?;
         let mut providers: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
         for name in profile.enabled() {
@@ -268,15 +426,81 @@ impl Game {
                 providers.entry(fold(&rel)).or_insert_with(|| (rel.clone(), Vec::new())).1.push(name.to_owned());
             }
         }
-        Ok(providers
-            .into_values()
-            .filter(|(_, mods)| mods.len() > 1)
-            .map(|(path, mut mods)| {
-                let winner = mods.remove(0);
-                Conflict { path, winner, losers: mods }
-            })
-            .collect())
+        Ok(providers)
     }
+
+    /// Files provided by more than one enabled mod, with the winner first.
+    pub fn conflicts(&self) -> Result<Vec<Conflict>> {
+        Ok(conflicts_in(self.file_providers()?))
+    }
+
+    /// The files of one mod (paths relative to the game root), optionally only
+    /// those matching `filter` (a `*`/`?` pattern, or a part of the path), at
+    /// most `limit`. Lets a mod be checked without a shell.
+    pub fn mod_files(&self, name: &str, filter: Option<&str>, limit: usize) -> Result<ModFiles> {
+        let dir = self.mod_dir(name)?;
+        let all: Vec<String> = fsx::walk_files(&dir).ctx(|| format!("reading {}", dir.display()))?;
+        let all = all.into_iter().filter(|f| f != META_FILE);
+        let wanted = |f: &String| match filter.map(str::trim).filter(|x| !x.is_empty()) {
+            None => true,
+            Some(pat) if pat.contains(['*', '?']) => {
+                glob_match(pat, f) || f.rsplit('/').next().is_some_and(|n| glob_match(pat, n))
+            }
+            Some(part) => f.to_lowercase().contains(&part.to_lowercase()),
+        };
+        let matching: Vec<String> = all.filter(wanted).collect();
+        let total = matching.len();
+        Ok(ModFiles { name: name.to_owned(), total, files: matching.into_iter().take(limit.max(1)).collect() })
+    }
+
+    /// The questions a FOMOD installer asks, and the answers that would be
+    /// given (`choices` plus automatic ones), for an archive or folder. `None`
+    /// when it has no installer.
+    pub fn fomod_options(&self, source: &Path, choices: &[String]) -> Result<Option<crate::fomod::Outcome>> {
+        if !source.exists() {
+            return Err(Error::invalid(format!("{} does not exist", source.display())));
+        }
+        let tmp = crate::plugins::tempdir(&self.mods_dir())?;
+        let result = (|| {
+            crate::archive::extract_installer(source, &tmp)?;
+            let root = if source.is_dir() { source } else { tmp.as_path() };
+            let Some(found) = crate::fomod::find(root) else { return Ok(None) };
+            let fomod = crate::fomod::load(&found.config)?;
+            Ok(Some(fomod.resolve(&self.fomod_env(), choices)?))
+        })();
+        let _ = std::fs::remove_dir_all(&tmp);
+        result
+    }
+
+    /// [`Game::fomod_options`] for the archive an installed mod came from.
+    pub fn fomod_options_for_mod(&self, name: &str, choices: &[String]) -> Result<Option<crate::fomod::Outcome>> {
+        let meta = self.mod_meta(name)?;
+        let source = meta.source.as_deref().map(PathBuf::from).filter(|p| p.exists()).ok_or_else(|| {
+            Error::invalid(format!("the archive {name:?} was installed from is gone; pass the archive path"))
+        })?;
+        self.fomod_options(&source, choices)
+    }
+}
+
+/// The files more than one mod provides.
+pub(crate) fn conflicts_in(providers: BTreeMap<String, (String, Vec<String>)>) -> Vec<Conflict> {
+    providers
+        .into_values()
+        .filter(|(_, mods)| mods.len() > 1)
+        .map(|(path, mut mods)| {
+            let winner = mods.remove(0);
+            Conflict { path, winner, losers: mods }
+        })
+        .collect()
+}
+
+/// A mod's files, as asked for.
+#[derive(Debug, Clone, Serialize)]
+pub struct ModFiles {
+    pub name: String,
+    /// Files matching, before `limit`.
+    pub total: usize,
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -413,6 +637,44 @@ fn collect_packages(dir: &Path, markers: &[String], depth: usize, out: &mut Vec<
             collect_packages(&e.path(), markers, depth + 1, out);
         }
     }
+}
+
+/// What [`Game::place_content`] built.
+#[derive(Default)]
+struct Placed {
+    /// `fold(path)` → path, relative to the game root, of every file placed.
+    rels: BTreeMap<String, String>,
+    layout: Vec<String>,
+    fomod: Option<FomodSummary>,
+    warnings: Vec<String>,
+    contents: Contents,
+}
+
+/// Copies one file into the mod being built, using the casing other mods use.
+fn put(placed: &mut Placed, case: &mut CaseMap, built: &Path, from: &Path, dest: &str) -> Result<()> {
+    let dest = case.canonical(dest);
+    let to = join_rel(built, &dest);
+    if let Some(p) = to.parent() {
+        std::fs::create_dir_all(p).ctx(|| format!("creating {}", p.display()))?;
+    }
+    // Copy, never move: a FOMOD may use one source for several destinations.
+    std::fs::copy(from, &to).ctx(|| format!("placing {dest}"))?;
+    placed.rels.insert(fold(&dest), dest);
+    Ok(())
+}
+
+/// Where a path a FOMOD installer targets (relative to the game's data
+/// folder) belongs in the game: under the data folder, unless it already
+/// names it or is something the plugin says lives at the game root.
+fn place_in_layout(layout: &ModLayout, to: &str) -> String {
+    let data = layout.data_dir.trim_matches('/');
+    let first = to.split('/').next().unwrap_or("");
+    let names_data = !data.is_empty() && {
+        let (t, d) = (fold(to), fold(data));
+        t == d || t.starts_with(&format!("{d}/"))
+    };
+    let is_root = layout.root_markers.iter().any(|m| !m.contains('/') && glob_match(m, first));
+    if data.is_empty() || names_data || is_root { to.to_owned() } else { join_prefix(data, to) }
 }
 
 fn join_prefix(a: &str, b: &str) -> String {
@@ -554,5 +816,203 @@ mod tests {
         assert_eq!(c.canonical("data/textures/armor/b.dds"), "Data/Textures/Armor/b.dds");
         assert_eq!(c.canonical("DATA/NewDir/x"), "Data/NewDir/x");
         assert_eq!(c.canonical("data/newdir/y"), "Data/NewDir/y");
+    }
+
+    // ------------------------------------------------------------ FOMOD installs
+
+    use crate::testutil::world;
+
+    /// A script-extender style installer: one build per game version.
+    const BUILDS: &str = r#"<config><moduleName>Builds</moduleName>
+<requiredInstallFiles><folder source="Required" destination="" /></requiredInstallFiles>
+<installSteps><installStep name="Main"><optionalFileGroups>
+<group name="DLL" type="SelectExactlyOne"><plugins>
+<plugin name="AE 1.7"><files><folder source="AE/SKSE/Plugins" destination="SKSE/Plugins" /></files>
+ <typeDescriptor><dependencyType><defaultType name="Optional"/><patterns>
+  <pattern><dependencies><gameDependency version="1.7"/></dependencies><type name="Recommended"/></pattern>
+ </patterns></dependencyType></typeDescriptor></plugin>
+<plugin name="AE 1.6.1170 (GOG 1.6.1179)"><files><folder source="AE1170/SKSE/Plugins" destination="SKSE/Plugins" /></files>
+ <typeDescriptor><dependencyType><defaultType name="Optional"/><patterns>
+  <pattern><dependencies><gameDependency version="1.7"/></dependencies><type name="Optional"/></pattern>
+  <pattern><dependencies><gameDependency version="1.6.1170"/></dependencies><type name="Recommended"/></pattern>
+ </patterns></dependencyType></typeDescriptor></plugin>
+<plugin name="SE 1.5.97"><files><folder source="SE/SKSE/Plugins" destination="SKSE/Plugins" /></files>
+ <typeDescriptor><dependencyType><defaultType name="Optional"/><patterns>
+  <pattern><dependencies><gameDependency version="1.5"/></dependencies><type name="Recommended"/></pattern>
+ </patterns></dependencyType></typeDescriptor></plugin>
+</plugins></group></optionalFileGroups></installStep></installSteps></config>"#;
+
+    fn builds_source(w: &crate::testutil::World) -> PathBuf {
+        w.folder(
+            "Papyrus Extender",
+            &[
+                ("fomod/ModuleConfig.xml", BUILDS.as_bytes()),
+                ("Required/Scripts/po3.pex", b"pex"),
+                ("AE/SKSE/Plugins/po3.dll", b"ae"),
+                ("AE1170/SKSE/Plugins/po3.dll", b"ae1170"),
+                ("SE/SKSE/Plugins/po3.dll", b"se"),
+            ],
+        )
+    }
+
+    fn install(w: &crate::testutil::World, src: &Path, name: &str, choices: &[&str]) -> Result<Installed> {
+        let opts = InstallOptions {
+            name: Some(name.into()),
+            replace: true,
+            choices: choices.iter().map(|c| (*c).to_owned()).collect(),
+            ..InstallOptions::default()
+        };
+        w.game.install_mod(src, &opts)
+    }
+
+    #[test]
+    fn a_fomod_installs_the_build_for_the_games_version() {
+        let w = world();
+        let r = install(&w, &builds_source(&w), "Builds", &[]).unwrap();
+        // Not the first folder (AE, for 1.7), not all of them: the build for 1.6.1179.
+        assert_eq!(std::fs::read(w.mod_file("Builds", "Data/SKSE/Plugins/po3.dll")).unwrap(), b"ae1170");
+        assert!(w.mod_file("Builds", "Data/Scripts/po3.pex").is_file(), "required files are installed too");
+        assert!(!w.mod_file("Builds", "Data/fomod").exists(), "the installer itself is not part of the mod");
+        assert_eq!(r.files, 2);
+        let f = r.fomod.expect("the FOMOD is reported");
+        assert_eq!(f.chosen.len(), 1);
+        assert!(f.chosen[0].contains("1.6.1170") && f.chosen[0].contains("recommended"), "{:?}", f.chosen);
+        assert!(f.guessed.is_empty() && f.missing.is_empty());
+        assert_eq!(r.contents.dlls, ["po3.dll"]);
+        assert!(r.contents.top_level.iter().any(|t| t == "Data/SKSE/"), "{:?}", r.contents.top_level);
+    }
+
+    #[test]
+    fn choices_answer_the_installer() {
+        let w = world();
+        let src = builds_source(&w);
+        install(&w, &src, "Builds", &["SE 1.5.97"]).unwrap();
+        assert_eq!(std::fs::read(w.mod_file("Builds", "Data/SKSE/Plugins/po3.dll")).unwrap(), b"se");
+        // A wrong answer is an error that lists the options, and installs nothing new.
+        let e = install(&w, &src, "Other", &["Nothing Like This"]).unwrap_err().to_string();
+        assert!(e.contains("has no option") && e.contains("DLL > AE 1.7"), "{e}");
+        assert!(!w.game.mods_dir().join("Other").exists());
+        // Answers for an archive without an installer are not silently dropped.
+        let plain = w.folder("Plain", &[("meshes/a.nif", b"n")]);
+        let e = install(&w, &plain, "Plain", &["Whatever"]).unwrap_err().to_string();
+        assert!(e.contains("no FOMOD installer"), "{e}");
+    }
+
+    #[test]
+    fn a_fomod_can_be_ignored() {
+        let w = world();
+        let opts = InstallOptions { name: Some("Raw".into()), no_fomod: true, ..InstallOptions::default() };
+        let r = w.game.install_mod(&builds_source(&w), &opts).unwrap();
+        assert!(r.fomod.is_none());
+        // Laid out by folders alone, only the first one that looks like data is taken:
+        // the very thing the installer exists to prevent.
+        assert_eq!(r.files, 1);
+        assert!(r.layout[0].ends_with("→ Data") && !r.layout[0].contains("FOMOD"), "{:?}", r.layout);
+    }
+
+    #[test]
+    fn fomod_files_go_where_the_game_expects_them() {
+        let w = world();
+        let xml = r#"<config><moduleName>Placement</moduleName><requiredInstallFiles>
+<folder source="data" destination="" />
+<file source="loader/skse64_loader.exe" destination="skse64_loader.exe" />
+<file source="esp/Thing.esp" destination="Data/Thing.esp" />
+<file source="docs/readme.txt" destination="docs/" />
+<file source="not/there.dll" destination="SKSE/Plugins/there.dll" />
+</requiredInstallFiles></config>"#;
+        let src = w.folder(
+            "Placement",
+            &[
+                ("fomod/ModuleConfig.xml", xml.as_bytes()),
+                ("data/meshes/x.nif", b"n"),
+                ("loader/skse64_loader.exe", b"exe"),
+                ("esp/Thing.esp", b"esp"),
+                ("docs/readme.txt", b"hi"),
+            ],
+        );
+        let r = install(&w, &src, "Placement", &[]).unwrap();
+        assert!(w.mod_file("Placement", "Data/meshes/x.nif").is_file());
+        assert!(w.mod_file("Placement", "skse64_loader.exe").is_file(), "a root marker stays at the game root");
+        assert!(w.mod_file("Placement", "Data/Thing.esp").is_file(), "no Data/Data");
+        assert!(w.mod_file("Placement", "Data/docs/readme.txt").is_file(), "a destination ending in / is a folder");
+        assert_eq!(r.fomod.unwrap().missing, ["not/there.dll"]);
+        assert_eq!(r.contents.plugins, ["Thing.esp"]);
+    }
+
+    #[test]
+    fn an_unusable_installer_falls_back_to_the_archive_layout() {
+        let w = world();
+        let src = w.folder("Broken", &[("fomod/ModuleConfig.xml", b"<config"), ("meshes/a.nif", b"n")]);
+        let r = install(&w, &src, "Broken", &[]).unwrap();
+        assert!(r.fomod.is_none());
+        assert!(r.warnings.iter().any(|m| m.contains("FOMOD installer was ignored")), "{:?}", r.warnings);
+        assert!(w.mod_file("Broken", "Data/meshes/a.nif").is_file());
+    }
+
+    #[test]
+    fn the_options_of_an_installer_can_be_read_without_installing() {
+        let w = world();
+        let src = builds_source(&w);
+        let o = w.game.fomod_options(&src, &[]).unwrap().expect("has an installer");
+        assert_eq!(o.steps[0].groups[0].options.len(), 3);
+        assert!(o.chosen()[0].contains("1.6.1170"));
+        assert!(w.game.mods().unwrap().is_empty(), "nothing was installed");
+        let plain = w.folder("Plain2", &[("meshes/a.nif", b"n")]);
+        assert!(w.game.fomod_options(&plain, &[]).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_installer_is_read_from_a_zip_without_unpacking_it() {
+        let w = world();
+        let zip_path = w.root.join("builds.zip");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        for (name, bytes) in [
+            ("Wrapper/fomod/ModuleConfig.xml", BUILDS.as_bytes()),
+            ("Wrapper/AE1170/SKSE/Plugins/po3.dll", b"ae1170".as_slice()),
+            ("Wrapper/Required/Scripts/po3.pex", b"pex".as_slice()),
+        ] {
+            z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut z, bytes).unwrap();
+        }
+        z.finish().unwrap();
+        let o = w.game.fomod_options(&zip_path, &[]).unwrap().expect("has an installer");
+        assert!(o.chosen()[0].contains("1.6.1170"));
+        // And the whole install works from the zip, through the wrapper folder.
+        let r = install(&w, &zip_path, "FromZip", &[]).unwrap();
+        assert_eq!(r.files, 2);
+        // Reading the installer left no stray folders behind.
+        assert!(crate::mods::list_names(&w.game.mods_dir()).unwrap().iter().all(|n| n == "FromZip"));
+    }
+
+    #[test]
+    fn mod_files_lists_and_filters() {
+        let w = world();
+        let src = w.folder(
+            "Files",
+            &[("meshes/a.nif", b"1"), ("meshes/b.nif", b"2"), ("textures/a.dds", b"3"), ("x.esp", b"4")],
+        );
+        install(&w, &src, "Files", &[]).unwrap();
+        let all = w.game.mod_files("Files", None, 100).unwrap();
+        assert_eq!(all.total, 4);
+        let nif = w.game.mod_files("Files", Some("*.nif"), 100).unwrap();
+        assert_eq!(nif.files, ["Data/meshes/a.nif", "Data/meshes/b.nif"]);
+        let part = w.game.mod_files("Files", Some("TEXTURES"), 100).unwrap();
+        assert_eq!(part.files, ["Data/textures/a.dds"]);
+        let capped = w.game.mod_files("Files", None, 1).unwrap();
+        assert_eq!((capped.total, capped.files.len()), (4, 1));
+        assert!(w.game.mod_files("Nope", None, 1).is_err());
+    }
+
+    #[test]
+    fn placement_in_the_layout() {
+        let l = layout("Data", &["meshes"], &["skse64_*.dll", "enbseries"], Fallback::Data);
+        assert_eq!(place_in_layout(&l, "meshes/a.nif"), "Data/meshes/a.nif");
+        assert_eq!(place_in_layout(&l, "Data/meshes/a.nif"), "Data/meshes/a.nif");
+        assert_eq!(place_in_layout(&l, "data"), "data");
+        assert_eq!(place_in_layout(&l, "skse64_1_6_1179.dll"), "skse64_1_6_1179.dll");
+        assert_eq!(place_in_layout(&l, "enbseries/x.fx"), "enbseries/x.fx");
+        assert_eq!(place_in_layout(&l, "Database/x"), "Data/Database/x");
+        let root = layout("", &["x"], &[], Fallback::Root);
+        assert_eq!(place_in_layout(&root, "a/b"), "a/b");
     }
 }

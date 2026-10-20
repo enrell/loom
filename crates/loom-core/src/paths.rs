@@ -34,6 +34,34 @@ pub fn expand(template: &str, game: Option<&Path>) -> Result<PathBuf> {
     Ok(join_rel(&base, rest))
 }
 
+/// Like [`expand`], but a `*` / `?` in any component after the variable is
+/// matched against the folder's entries. Missing folders match nothing.
+pub fn expand_glob(template: &str, game: Option<&Path>) -> Result<Vec<PathBuf>> {
+    let (var, rest) = match template.find(['/', '\\']) {
+        Some(i) => (&template[..i], &template[i + 1..]),
+        None => (template, ""),
+    };
+    let base = expand(var, game)?;
+    let mut found = vec![base];
+    for part in rest.split(['/', '\\']).filter(|c| !c.is_empty()) {
+        let mut next = Vec::new();
+        for dir in &found {
+            if part.contains(['*', '?']) {
+                if let Ok(rd) = std::fs::read_dir(dir) {
+                    next.extend(
+                        rd.flatten().filter(|e| glob_match(part, &e.file_name().to_string_lossy())).map(|e| e.path()),
+                    );
+                }
+            } else {
+                next.push(dir.join(part));
+            }
+        }
+        found = next;
+    }
+    found.sort();
+    Ok(found)
+}
+
 /// Joins a `/`-separated relative path below `base`.
 pub fn join_rel(base: &Path, rel: &str) -> PathBuf {
     rel.split(['/', '\\']).filter(|c| !c.is_empty()).fold(base.to_path_buf(), |p, c| p.join(c))
@@ -109,6 +137,22 @@ mod tests {
         assert!(glob_match("meshes", "Meshes"));
     }
 
+    #[test]
+    fn globs_in_templates() {
+        let t = tempfile::tempdir().unwrap();
+        for dir in ["Skyrim Special Edition", "Skyrim Special Edition GOG", "Fallout 4"] {
+            let d = t.path().join(dir).join("SKSE");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("skse64.log"), b"").unwrap();
+            std::fs::write(d.join("notes.txt"), b"").unwrap();
+        }
+        let found = expand_glob("{game}/Skyrim Special Edition*/SKSE/*.log", Some(t.path())).unwrap();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().all(|p| p.ends_with("skse64.log")));
+        assert_eq!(expand_glob("{game}/Nope*/x/*.log", Some(t.path())).unwrap(), Vec::<PathBuf>::new());
+        // Without wildcards it is just the expanded path, existing or not.
+        assert_eq!(expand_glob("{game}/a/b.log", Some(t.path())).unwrap(), [t.path().join("a").join("b.log")]);
+    }
     #[test]
     fn names() {
         assert!(is_safe_name("SkyUI 5.2"));

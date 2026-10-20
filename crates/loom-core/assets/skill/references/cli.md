@@ -10,14 +10,20 @@ machine-readable output; `--home <dir>` or `LOOM_HOME` selects another library.
 | `loom market search / install` | marketplace plugins |
 | `loom plugin add / remove / list / verify / check` | game support plugins |
 | `loom mod list / install / remove / enable / disable / move / rename / conflicts <game>` | mods |
+| `loom mod install <game> <archive> [--choice "Option"]… [--no-fomod]` | install; `--choice` answers a FOMOD installer |
+| `loom mod fomod <game> <archive> / --mod <name> [--choice …]` | a FOMOD installer's questions and the answers that would be used |
+| `loom mod reinstall <game> <name> [--choice …]` | install again from the archive, keeping the mod's place |
+| `loom mod files <game> <name> [--filter *.dll]` | the files of an installed mod |
 | `loom order list / enable / disable / move / sort / deploy <game>` | plugin load order |
 | `loom doctor <game>` | problems with fixes |
 | `loom profile list / new / switch / remove <game>` | profiles |
-| `loom nexus status / search / info / files / download` | Nexus Mods |
+| `loom nexus status / search / info / files / download` | Nexus Mods (`download --expect "Name" --choice …`) |
+| `loom nexus install-many <game> <list.json>` | install several mods from `[{"mod_id": 266, "expect": "Name"}, …]` |
+| `loom downloads list / clean <game>` | archives in the downloads folder; free the space |
 | `loom nxm <link>` | download an `nxm://` link |
 | `loom tool list / run <game>` | companion tools |
 | `loom overwrite to-mod <game> <name>` | keep generated files as a mod |
-| `loom launch <game> [--exe id] [--mode mount\|hook] [-- args]` | start the game |
+| `loom launch <game> [--exe id] [--mode mount\|hook] [--timeout secs] [-- args]` | start the game; with `--timeout`, stop it and report the logs |
 | `loom config get / set` | settings (nexus_api_key, nexus_cookies, openvfs_dir, launch_mode, marketplace, tool_paths) |
 | `loom agents list / setup / remove / skill <dir>` | connect AI agents; export this skill |
 | `loom mcp` | MCP server on stdio |

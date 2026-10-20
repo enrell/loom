@@ -51,6 +51,34 @@ data marker (`manifest.json`, `SubModule.xml`) becomes `data_dir/<folder>`.
 Markers are names or `*`/`?` globs, matched case-insensitively; a marker may be a
 path (`archive/pc/mod`).
 
+FOMOD installers (`fomod/ModuleConfig.xml`) in an archive are run by Loom and
+take precedence over the folder walk above. Their destinations are relative to
+`data_dir`; a destination that already names `data_dir`, or whose first
+component matches a `root_markers` entry, is kept as is. FOMOD conditions are
+evaluated against the game's version (the file version of the default
+executable) and the files the game and enabled mods provide.
+
+### `[game.native_plugins]` — optional
+
+DLLs that a script extender loads. With it, `loom doctor` reads each plugin that
+would be used and reports the ones that won't load on the game's version
+(`native-plugin-incompatible`), DLLs two mods provide with different contents
+(`dll-conflict`), and plugins without their loader (`native-loader-missing`).
+
+| Key | |
+|---|---|
+| `dir` | Folder the extender loads plugins from, relative to the game folder (`Data/SKSE/Plugins`). |
+| `kind` | `skse`: plugins export `SKSEPlugin_Version` (compatible versions, address library use, minimum extender version). |
+| `loader` | The extender's executable, relative to the game folder; also read for its version. |
+
+### `logs` — optional (a key of `[game]`)
+
+Path templates for log files the game and its extenders write; a `*` or `?` may
+stand for part of any path component after the variable
+(`%MYGAMES%/Skyrim Special Edition*/SKSE/*.log`). After `loom launch`, the logs
+modified during the run are returned with the lines that mention errors,
+disabled plugins or missing files, and the last lines.
+
 ### `[game.load_order]` — optional
 
 Only `format = "plugins-txt"` exists today (Bethesda-style).

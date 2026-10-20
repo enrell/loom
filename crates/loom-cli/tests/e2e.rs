@@ -24,6 +24,7 @@ kind = "game"
 id = "testgame"
 name = "Test Game"
 executables = [{ id = "game", name = "Game", path = "game.exe", default = true }]
+logs = ["{game}/logs/*.log"]
 
 [game.detect]
 folder_names = ["Loom Test Game"]
@@ -158,4 +159,54 @@ fn full_flow() {
 
     let (ok, v) = loom(&w, &["overwrite", "to-mod", "testgame", "Saved Output"]);
     assert!(ok && v["moved"] == 1, "{v}");
+}
+
+/// A launcher exits at once and leaves the game it started running (a script
+/// extender's loader does exactly this). The view must stay mounted until
+/// that game is done, a timeout must stop a program that never ends, and the
+/// logs written meanwhile are reported.
+#[test]
+fn launch_waits_for_what_the_program_started() {
+    if !loom_core::launch::mount_available() {
+        eprintln!("skipping: WinFsp is not installed");
+        return;
+    }
+    let w = world();
+    let game = w.game.to_str().unwrap();
+    assert!(loom(&w, &["game", "add", "testgame", "--path", game]).0);
+    let write = |name: &str, text: &str| std::fs::write(w.game.join(name), text).unwrap();
+
+    // launcher.bat starts the "game" detached and returns; the game writes after a pause.
+    write("launcher.bat", "@echo off\r\nstart \"\" /b game.exe /c child.bat\r\n");
+    write("child.bat", "@echo off\r\nping -n 4 127.0.0.1 >nul\r\necho late> Data\\late.txt\r\n");
+    let started = std::time::Instant::now();
+    let (ok, v) = loom(&w, &["launch", "testgame", "--mode", "mount", "--", "/c", "launcher.bat"]);
+    assert!(ok, "{v}");
+    assert!(started.elapsed() >= std::time::Duration::from_secs(3), "returned before the child finished");
+    let late = w.home.join("games/testgame/profiles/default/overwrite/Data/late.txt");
+    assert!(late.is_file(), "the child's write landed in the overwrite folder: {v}");
+
+    // A program that never ends is stopped at the timeout.
+    write("forever.bat", "@echo off\r\nping -n 60 127.0.0.1 >nul\r\n");
+    let started = std::time::Instant::now();
+    let (ok, v) = loom(&w, &["launch", "testgame", "--mode", "mount", "--timeout", "2", "--", "/c", "forever.bat"]);
+    assert!(ok, "{v}");
+    assert_eq!(v["timed_out"], true, "{v}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(30), "took {:?}", started.elapsed());
+
+    // Logs written during the run are read back, problems first.
+    let logs = w.game.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let real_log = logs.join("game.log");
+    write(
+        "logger.bat",
+        &format!(
+            "@echo off\r\necho starting> \"{0}\"\r\necho plugin x.dll disabled, no version data>> \"{0}\"\r\necho all done>> \"{0}\"\r\n",
+            real_log.display()
+        ),
+    );
+    let (ok, v) = loom(&w, &["launch", "testgame", "--mode", "mount", "--", "/c", "logger.bat"]);
+    assert!(ok, "{v}");
+    assert_eq!(v["logs"][0]["findings"][0], "plugin x.dll disabled, no version data", "{v}");
+    assert_eq!(v["logs"][0]["tail"][2], "all done", "{v}");
 }

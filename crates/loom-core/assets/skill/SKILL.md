@@ -42,6 +42,8 @@ Read the file that matches the request before acting; read several if needed.
 | The user wants to… | Read |
 |---|---|
 | install, download, update, order or remove mods; pick the right build for their game version; Nexus Mods; `.7z`/`.rar` problems | `references/mods.md` |
+| a mod's installer asks questions (FOMOD), or an install picked the wrong option or build | `references/fomod.md` |
+| install many mods, a whole modlist, "make my game look better" | `references/big-installs.md` |
 | fix a broken setup, missing masters, load order errors, conflicts | `references/doctor.md` |
 | add a game, find or install game support, write or validate a plugin | `references/plugins.md` |
 | run translators, xEdit, BodySlide, patchers; launch the game (SKSE) | `references/tools.md` |
@@ -51,7 +53,12 @@ Read the file that matches the request before acting; read several if needed.
 ## Rules
 
 - Never delete or move files in the game folder yourself; Loom never needs it.
-- Never extract archives or copy mod files by hand: use `loom_mod_install`.
+- Never extract archives, run 7-Zip or copy mod files by hand: use
+  `loom_mod_install` (FOMOD answers: `references/fomod.md`) and `loom_mod_files`
+  to look inside a mod. Never read Loom's `config.toml` or print the Nexus API
+  key or cookies.
+- Mod ids come from `loom_nexus_search`, not memory; pass `expect` with the name
+  when installing.
 - Ask before removing mods (`loom_mod_remove` is irreversible) or changing
   profiles the user didn't mention.
 - Only call `loom_launch` when the user asked to play: it starts the game.

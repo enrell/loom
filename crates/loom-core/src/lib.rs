@@ -13,6 +13,7 @@ pub mod config;
 pub mod detect;
 pub mod doctor;
 pub mod error;
+pub mod fomod;
 pub mod fsx;
 pub mod launch;
 pub mod library;
@@ -21,8 +22,12 @@ pub mod marketplace;
 pub mod mods;
 pub mod nexus;
 pub mod paths;
+pub mod pe;
 pub mod plugins;
 pub mod profile;
+pub mod runtime;
+#[cfg(test)]
+mod testutil;
 pub mod tools;
 
 pub use error::{Error, Result};

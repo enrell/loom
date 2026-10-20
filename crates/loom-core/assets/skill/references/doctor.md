@@ -14,6 +14,18 @@ Always this loop:
      as a mod.
    - `file-conflicts`: informational. Inspect with `loom_conflicts` and reorder
      (`loom_mod_move`) only if the user wants a different winner.
+   - `native-plugin-incompatible`: a plugin DLL will not load on this game version
+     (built for another version, or it needs a newer script extender). The
+     message names the mod and the reason. Install the build for the game's
+     version (`references/mods.md`, "Pick the right build"; for a FOMOD mod,
+     `loom_mod_reinstall`) or update the script extender mod. If no such build
+     exists, disable the mod and tell the user.
+   - `dll-conflict`: two mods provide the same DLL with different contents; only
+     the higher one is used. Usually the lower mod ships an old copy of a
+     library another mod needs (a framework bundled inside a bigger mod). Keep
+     the newer one on top (`loom_mod_move`) or remove the stale copy.
+   - `native-loader-missing`: script extender plugins are installed but the
+     extender itself is not. Install it (it lands at the game root of the view).
 3. `loom_doctor` again, until no `error` remains. Explain what you changed.
 
 ## Load order notes (Bethesda games)
@@ -25,6 +37,16 @@ Always this loop:
   mods whose instructions say "load after X". Run `loom_load_order_sort` first,
   then make targeted moves.
 - Don't hand-edit `Plugins.txt`; Loom writes it on launch.
+
+## Testing a start
+
+The doctor reads files; only the game proves a setup. `loom_launch` with a
+`timeout` (minutes, not seconds: many plugins load slowly through the virtual
+file system) starts the game, stops it, and returns the logs written during the
+run with the lines that look like problems (`logs[].findings`): plugins
+disabled as incompatible, errors, missing files. A plugin named there is the
+mod to fix. Start through the script extender's executable, or its plugins
+never load (`references/tools.md`).
 
 ## When the doctor is clean but the game misbehaves
 

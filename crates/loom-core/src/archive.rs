@@ -16,11 +16,46 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<()> {
     if archive.is_dir() {
         crate::fsx::copy_tree(archive, dest).ctx(|| format!("copying {}", archive.display()))?;
     } else if ext(archive).as_deref() == Some("zip") {
-        extract_zip(archive, dest)?;
+        extract_zip(archive, dest, None)?;
     } else {
-        extract_external(archive, dest)?;
+        extract_external(archive, dest, None)?;
     }
     scrub_links(dest).ctx(|| format!("checking {}", dest.display()))
+}
+
+/// Extracts only the FOMOD installer (`…/fomod/ModuleConfig.xml`) of an
+/// archive, so its options can be read without unpacking gigabytes. A folder
+/// is left alone: the caller reads it where it is. Needs 7-Zip for `.7z` and
+/// `.rar` (an archive that can't be read selectively errors).
+pub fn extract_installer(archive: &Path, dest: &Path) -> Result<()> {
+    if archive.is_dir() {
+        return Ok(());
+    }
+    if ext(archive).as_deref() == Some("zip") {
+        let is_config = |name: &str| name.to_ascii_lowercase().ends_with("/moduleconfig.xml");
+        extract_zip(archive, dest, Some(&is_config))?;
+    } else {
+        extract_external(archive, dest, Some("*moduleconfig.xml"))?;
+    }
+    scrub_links(dest).ctx(|| format!("checking {}", dest.display()))
+}
+
+/// The archive format a file really is, by its first bytes (the CDN names
+/// downloads opaquely).
+pub fn sniff_ext(path: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    let mut head = [0u8; 8];
+    let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
+    let head = &head[..n];
+    if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
+        Some("zip")
+    } else if head.starts_with(b"7z\xBC\xAF\x27\x1C") {
+        Some("7z")
+    } else if head.starts_with(b"Rar!") {
+        Some("rar")
+    } else {
+        None
+    }
 }
 
 fn ext(p: &Path) -> Option<String> {
@@ -50,12 +85,16 @@ pub fn stem(p: &Path) -> String {
     name
 }
 
-fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
+fn extract_zip(archive: &Path, dest: &Path, only: Option<&dyn Fn(&str) -> bool>) -> Result<()> {
     let file = std::fs::File::open(archive).ctx(|| format!("opening {}", archive.display()))?;
     let mut zip = zip::ZipArchive::new(io::BufReader::new(file))
         .map_err(|e| Error::invalid(format!("{} is not a readable zip: {e}", archive.display())))?;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| Error::invalid(format!("zip entry #{i}: {e}")))?;
+        let listed = entry.enclosed_name().map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        if only.is_some_and(|keep| !keep(&listed)) {
+            continue;
+        }
         let Some(rel) = entry.enclosed_name().filter(|p| p.components().all(|c| matches!(c, Component::Normal(_))))
         else {
             return Err(Error::invalid(format!("zip entry {:?} escapes the mod folder", entry.name())));
@@ -74,11 +113,15 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-fn extractors(archive: &Path, dest: &Path) -> Vec<(PathBuf, Vec<std::ffi::OsString>)> {
+fn extractors(archive: &Path, dest: &Path, only: Option<&str>) -> Vec<(PathBuf, Vec<std::ffi::OsString>)> {
     let seven = |exe: &str| {
         let mut out = std::ffi::OsString::from("-o");
         out.push(dest);
-        (PathBuf::from(exe), vec!["x".into(), "-y".into(), "-bd".into(), out, archive.into()])
+        let mut args = vec!["x".into(), "-y".into(), "-bd".into(), out, archive.into()];
+        if let Some(pattern) = only {
+            args.push(format!("-ir!{pattern}").into());
+        }
+        (PathBuf::from(exe), args)
     };
     let tar = |exe: PathBuf| (exe, vec!["-x".into(), "-f".into(), archive.into(), "-C".into(), dest.into()]);
     let mut list = vec![seven("7z"), seven("7za"), seven("7zz")];
@@ -92,16 +135,20 @@ fn extractors(archive: &Path, dest: &Path) -> Vec<(PathBuf, Vec<std::ffi::OsStri
             list.push(seven(&dir.join("7-Zip").join("7z.exe").to_string_lossy()));
         }
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        list.push(tar(Path::new(&root).join("System32").join("tar.exe")));
+        if only.is_none() {
+            list.push(tar(Path::new(&root).join("System32").join("tar.exe")));
+        }
     }
-    list.push(tar(PathBuf::from("bsdtar")));
+    if only.is_none() {
+        list.push(tar(PathBuf::from("bsdtar")));
+    }
     list
 }
 
-fn extract_external(archive: &Path, dest: &Path) -> Result<()> {
+fn extract_external(archive: &Path, dest: &Path, only: Option<&str>) -> Result<()> {
     let archive = std::path::absolute(archive).ctx(|| format!("resolving {}", archive.display()))?;
     let mut tried = Vec::new();
-    for (exe, args) in extractors(&archive, dest) {
+    for (exe, args) in extractors(&archive, dest, only) {
         match Command::new(&exe).args(&args).output() {
             Err(_) => tried.push(exe.display().to_string()),
             Ok(out) if out.status.success() => return Ok(()),

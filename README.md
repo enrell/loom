@@ -21,7 +21,10 @@ Uninstall Loom and nothing is left behind.
   accounts paste an API key; free accounts sign in once and Loom keeps the session.
 - **Built for AI agents.** Everything the app does is also a CLI command (`--json`)
   and an MCP tool. Agents can download from Nexus and install end to end, and
-  `loom doctor` reports every problem with a code and the command that fixes it.
+  `loom doctor` reports every problem with a code and the command that fixes it,
+  including script extender DLLs that will not load on the game's version, read
+  from the files without starting the game. FOMOD installers are run for you and
+  answered by the game's version (the build for GOG 1.6.1179, not the first folder).
 - **Tools inside the view.** Translators (SSE Auto Translator, xTranslator), xEdit,
   BodySlide, Nemesis and friends run against the modded game without deploying
   anything. Their output becomes a regular, toggleable *Generated* mod.
@@ -66,9 +69,12 @@ loom market install skyrimse            # add game support (hash-verified)
 loom game add skyrimse                  # finds the game (Steam, GOG, registry)
 loom nexus download skyrimse 12604      # download + install from Nexus Mods
 loom mod install skyrimse SkyUI.7z      # or install an archive you already have
+loom mod fomod skyrimse Some.7z         # a FOMOD installer's options and the answers Loom would use
+loom mod reinstall skyrimse "Some Mod" --choice "2K textures"
 loom order sort skyrimse                # masters first, every plugin after its masters
 loom doctor skyrimse                    # problems + the command that fixes each
 loom launch skyrimse --exe skse         # play, with mods, game folder untouched
+loom launch skyrimse --exe skse --timeout 300   # test a start; returns the game's log findings
 loom tool run skyrimse sse-at           # a tool in the virtual view → "Generated - …" mod
 ```
 
@@ -99,7 +105,7 @@ The agent gets typed tools (`loom_nexus_download`, `loom_mod_install`,
 only into Loom's library and the virtual file system projects it into the game, so
 an agent can go from "install these mods" to a working, doctor-clean setup without
 touching the game folder. `SKILL.md` is a short entry point; the agent reads
-`references/` (mods, doctor, plugins, tools, CLI, other modifications) only when the
+`references/` (mods, FOMOD, big installs, doctor, plugins, tools, CLI, other modifications) only when the
 task needs it. Sources: [`crates/loom-core/assets/skill`](crates/loom-core/assets/skill).
 Re-run `loom agents setup` after updating Loom to refresh the installed copy.
 

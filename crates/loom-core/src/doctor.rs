@@ -118,19 +118,130 @@ impl Game {
                 Some(format!("loom overwrite to-mod {id} \"<new mod name>\"")),
             ));
         }
-        if let Ok(c) = self.conflicts()
-            && !c.is_empty()
-        {
+        let providers = self.file_providers().unwrap_or_default();
+        self.check_native_plugins(&id, &providers, &mut out);
+        let conflicts = crate::mods::conflicts_in(providers);
+        if !conflicts.is_empty() {
             out.push(p(
                 Severity::Info,
                 "file-conflicts",
                 "mods",
-                format!("{} file(s) are provided by more than one enabled mod; the higher mod wins", c.len()),
+                format!("{} file(s) are provided by more than one enabled mod; the higher mod wins", conflicts.len()),
                 Some(format!("loom mod conflicts {id}")),
             ));
         }
         out.sort_by_key(|x| x.severity);
         out
+    }
+
+    /// Native plugin DLLs (script extender plugins) against the game's
+    /// version, the extender's version, and each other. These are what make a
+    /// game start in minutes and then show an error window, so they are
+    /// checked here, from the files, without starting anything.
+    fn check_native_plugins(
+        &self,
+        id: &str,
+        providers: &std::collections::BTreeMap<String, (String, Vec<String>)>,
+        out: &mut Vec<Problem>,
+    ) {
+        let Some(native) = &self.spec().native_plugins else { return };
+        let dir = format!("{}/", crate::paths::fold(&native.dir).trim_matches('/'));
+        let is_binary = |rel: &str| {
+            std::path::Path::new(rel)
+                .extension()
+                .is_some_and(|e| ["dll", "exe", "asi"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+        };
+
+        // Two mods with the same DLL at different versions: one silently wins.
+        for (path, mods) in providers.values().filter(|(path, mods)| mods.len() > 1 && is_binary(path)) {
+            let file = |m: &str| crate::paths::join_rel(&self.mods_dir().join(m), path);
+            let winner = &mods[0];
+            for loser in &mods[1..] {
+                if files_differ(&file(winner), &file(loser)) {
+                    out.push(p(
+                        Severity::Warning,
+                        "dll-conflict",
+                        path,
+                        format!(
+                            "{path} is in {winner:?} (used) and {loser:?} (ignored) with different contents; \
+                             the game loads only one, and the other mod may need its own version"
+                        ),
+                        Some(format!("loom mod conflicts {id}")),
+                    ));
+                }
+            }
+        }
+
+        let plugins: Vec<(&String, &Vec<String>)> = providers
+            .iter()
+            .filter(|(key, (path, _))| key.starts_with(&dir) && path.to_ascii_lowercase().ends_with(".dll"))
+            .map(|(_, (path, mods))| (path, mods))
+            .collect();
+        if plugins.is_empty() {
+            return;
+        }
+        if let Some(loader) = &native.loader
+            && self.provider_of(loader).is_none()
+        {
+            out.push(p(
+                Severity::Warning,
+                "native-loader-missing",
+                loader,
+                format!(
+                    "{} plugin(s) in {} need {loader}, which no mod or the game folder provides; they will not load",
+                    plugins.len(),
+                    native.dir
+                ),
+                None,
+            ));
+        }
+        let runtime = self.runtime();
+        let Some(game_version) = runtime.version else { return };
+        let installed = native.loader.as_deref().and_then(|l| self.extender_version(l, game_version));
+        for (path, mods) in plugins {
+            let file = crate::paths::join_rel(&self.mods_dir().join(&mods[0]), path);
+            let Ok(plugin) = crate::pe::skse_plugin(&file) else { continue };
+            let Some(why) = crate::pe::skse_incompatibility(&plugin, game_version, installed) else { continue };
+            let meta = self.mod_meta(&mods[0]).unwrap_or_default();
+            let fix = match meta.nexus {
+                // A FOMOD mod keeps one build per game version in one archive;
+                // the others ship a file per build.
+                Some(n) => format!(
+                    "loom mod fomod {id} --mod \"{0}\" shows its build options (then loom mod reinstall {id} \"{0}\" \
+                     --choice \"<the build for {1}>\"); if it has none, loom nexus files {id} {2} and install the file marked fits",
+                    mods[0],
+                    runtime.describe(),
+                    n.mod_id
+                ),
+                None if meta.source.is_some() => format!(
+                    "loom mod fomod {id} --mod \"{0}\" shows its build options (then loom mod reinstall {id} \"{0}\" \
+                     --choice \"<the build for {1}>\"); otherwise replace {path} with that build",
+                    mods[0],
+                    runtime.describe()
+                ),
+                None => format!("replace {path} in {:?} with the build for {}", mods[0], runtime.describe()),
+            };
+            out.push(p(
+                Severity::Error,
+                "native-plugin-incompatible",
+                path,
+                format!("{path} from {:?} will not load on this game ({}): {why}", mods[0], runtime.describe()),
+                Some(fix),
+            ));
+        }
+    }
+
+    /// The script extender's packed version. The loader (`skse64_loader.exe`)
+    /// carries no useful version; the extender's own DLL for this game version
+    /// (`skse64_1_6_1179.dll`) does. `None` when neither says.
+    fn extender_version(&self, loader: &str, game: crate::runtime::Version) -> Option<u32> {
+        let own_dll = loader
+            .strip_suffix("loader.exe")
+            .map(|prefix| format!("{prefix}{}_{}_{}.dll", game.major, game.minor, game.build));
+        own_dll.into_iter().chain([loader.to_owned()]).find_map(|rel| {
+            let version = crate::pe::file_version(&self.provider_of(&rel)?)?;
+            Some(crate::pe::packed_skse_version(version)).filter(|packed| *packed != 0)
+        })
     }
 
     fn check_load_order(&self, id: &str, out: &mut Vec<Problem>) {
@@ -177,5 +288,130 @@ impl Game {
                 None,
             ));
         }
+    }
+}
+
+/// Whether two files differ (by size, then by content).
+fn files_differ(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) if x.len() != y.len() => true,
+        (Ok(_), Ok(_)) => std::fs::read(a).ok() != std::fs::read(b).ok(),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mods::InstallOptions;
+    use crate::pe::SKSE_ADDRESS_LIBRARY;
+    use crate::pe::fixtures::{V_1170, V_1179, fake_pe, skse_data};
+    use crate::testutil::{World, world};
+
+    fn install(w: &World, name: &str, files: &[(&str, &[u8])]) {
+        let src = w.folder(name, files);
+        w.game
+            .install_mod(&src, &InstallOptions { name: Some(name.into()), replace: true, ..InstallOptions::default() })
+            .unwrap();
+    }
+
+    fn plugin(independence: u32, compatible: &[u32]) -> Vec<u8> {
+        fake_pe(None, Some(&skse_data(independence, compatible)))
+    }
+
+    fn problems(w: &World, code: &str) -> Vec<Problem> {
+        w.game.doctor().into_iter().filter(|p| p.code == code).collect()
+    }
+
+    /// The extender itself: `skse64_loader.exe` with file version 0.2.2.`beta`.
+    fn loader(beta: u32) -> Vec<u8> {
+        fake_pe(Some((0x0000_0002, 0x0002_0000 | beta)), None)
+    }
+
+    #[test]
+    fn a_plugin_built_for_another_game_version_is_an_error() {
+        let w = world();
+        install(&w, "Loader", &[("skse64_loader.exe", &loader(6))]);
+        install(&w, "Old", &[("SKSE/Plugins/old.dll", &plugin(0, &[V_1170]))]);
+        install(&w, "Fine", &[("SKSE/Plugins/fine.dll", &plugin(0, &[V_1179]))]);
+        install(&w, "AddressLib", &[("SKSE/Plugins/al.dll", &plugin(SKSE_ADDRESS_LIBRARY, &[]))]);
+        let bad = problems(&w, "native-plugin-incompatible");
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert_eq!(bad[0].severity, Severity::Error);
+        assert!(bad[0].subject.ends_with("old.dll"), "{}", bad[0].subject);
+        assert!(bad[0].message.contains("1.6.1170") && bad[0].message.contains("1.6.1179"), "{}", bad[0].message);
+        assert!(bad[0].message.contains("\"Old\""), "names the mod to fix: {}", bad[0].message);
+    }
+
+    #[test]
+    fn an_old_extender_is_reported_with_both_versions() {
+        let w = world();
+        install(&w, "Loader", &[("skse64_loader.exe", &loader(4))]);
+        let mut data = skse_data(SKSE_ADDRESS_LIBRARY, &[]);
+        data[844..848].copy_from_slice(&0x0202_0050u32.to_le_bytes()); // needs 2.2.5
+        install(&w, "NeedsNew", &[("SKSE/Plugins/new.dll", &fake_pe(None, Some(&data)))]);
+        let bad = problems(&w, "native-plugin-incompatible");
+        assert_eq!(bad.len(), 1);
+        assert!(bad[0].message.contains("2.2.5") && bad[0].message.contains("2.2.4"), "{}", bad[0].message);
+        // Updating the extender clears it.
+        install(&w, "Loader", &[("skse64_loader.exe", &loader(6))]);
+        assert!(problems(&w, "native-plugin-incompatible").is_empty());
+    }
+
+    #[test]
+    fn plugins_without_their_loader_are_flagged() {
+        let w = world();
+        install(&w, "Fine", &[("SKSE/Plugins/fine.dll", &plugin(SKSE_ADDRESS_LIBRARY, &[]))]);
+        assert_eq!(problems(&w, "native-loader-missing").len(), 1);
+        install(&w, "Loader", &[("skse64_loader.exe", &loader(6))]);
+        assert!(problems(&w, "native-loader-missing").is_empty());
+    }
+
+    #[test]
+    fn a_dll_two_mods_disagree_on_is_a_warning_only_when_they_differ() {
+        let w = world();
+        install(&w, "A", &[("SKSE/Plugins/shared.dll", b"version one")]);
+        install(&w, "B", &[("SKSE/Plugins/shared.dll", b"version one")]);
+        assert!(problems(&w, "dll-conflict").is_empty(), "identical files are harmless");
+        install(&w, "C", &[("SKSE/Plugins/shared.dll", b"version two!")]);
+        let c = problems(&w, "dll-conflict");
+        assert_eq!(c.len(), 2, "{c:?}");
+        assert!(c.iter().all(|p| p.severity == Severity::Warning && p.message.contains("\"C\" (used)")));
+        // A texture two mods provide is an ordinary conflict, not this.
+        install(&w, "T1", &[("textures/a.dds", b"1")]);
+        install(&w, "T2", &[("textures/a.dds", b"2")]);
+        assert_eq!(problems(&w, "dll-conflict").len(), 2);
+        assert_eq!(problems(&w, "file-conflicts").len(), 1);
+    }
+
+    #[test]
+    fn an_unknown_game_version_does_not_invent_errors() {
+        let w = crate::testutil::world_at(None);
+        install(&w, "Loader", &[("skse64_loader.exe", &loader(6))]);
+        install(&w, "Old", &[("SKSE/Plugins/old.dll", &plugin(0, &[V_1170]))]);
+        assert!(problems(&w, "native-plugin-incompatible").is_empty());
+    }
+
+    fn needs_new_extender() -> Vec<u8> {
+        let mut data = skse_data(SKSE_ADDRESS_LIBRARY, &[]);
+        data[844..848].copy_from_slice(&0x0202_0050u32.to_le_bytes()); // needs 2.2.5
+        fake_pe(None, Some(&data))
+    }
+
+    #[test]
+    fn the_extenders_version_comes_from_its_dll_for_this_game_version() {
+        let w = world();
+        // The loader carries no version; the runtime's own DLL is 0.2.2.4.
+        install(&w, "SKSE", &[("skse64_loader.exe", &fake_pe(None, None)), ("skse64_1_6_1179.dll", &loader(4))]);
+        install(&w, "NeedsNew", &[("SKSE/Plugins/new.dll", &needs_new_extender())]);
+        let bad = problems(&w, "native-plugin-incompatible");
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(bad[0].message.contains("2.2.5") && bad[0].message.contains("2.2.4"), "{}", bad[0].message);
+        // The DLL of another game version says nothing about this one, and an
+        // unknown extender version is not an error.
+        let w = world();
+        install(&w, "SKSE", &[("skse64_loader.exe", &fake_pe(None, None)), ("skse64_1_5_97.dll", &loader(9))]);
+        install(&w, "NeedsNew", &[("SKSE/Plugins/new.dll", &needs_new_extender())]);
+        assert!(problems(&w, "native-plugin-incompatible").is_empty());
     }
 }

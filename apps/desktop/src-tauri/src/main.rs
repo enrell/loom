@@ -183,7 +183,7 @@ async fn launch(app: State<'_, App>, handle: AppHandle, game: String, exe: Optio
     let g = self::game(&app, &game)?;
     let mode = mode.map(|m| m.parse::<Mode>()).transpose().map_err(s)?;
     std::thread::spawn(move || {
-        let r = g.launch(&LaunchOptions { exe, args: Vec::new(), mode });
+        let r = g.launch(&LaunchOptions { exe, mode, ..LaunchOptions::default() });
         let _ = handle.emit_to("ui", "launch-finished", match r {
             Ok(rep) => json!({ "game": game, "report": rep }),
             Err(e) => json!({ "game": game, "error": e.to_string() }),

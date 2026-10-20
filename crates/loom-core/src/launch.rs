@@ -17,6 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
@@ -50,6 +51,9 @@ pub struct LaunchOptions {
     pub exe: Option<String>,
     pub args: Vec<String>,
     pub mode: Option<Mode>,
+    /// Stop the game after this long and report. A start that is only a test
+    /// (do the plugins load?) doesn't have to wait for a person to quit.
+    pub timeout: Option<Duration>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -59,9 +63,35 @@ pub struct LaunchReport {
     /// Where the program saw the game (the mount point, or the game folder).
     pub game_view: PathBuf,
     pub exit_code: Option<i32>,
+    /// It was still running at the timeout and was stopped.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
     /// Files written while it ran (now in the overwrite folder / generated mod).
     pub captured: usize,
     pub load_order_files: Vec<PathBuf>,
+    /// The game's and its plugins' logs written during the run, with the
+    /// lines that look like problems.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub logs: Vec<LogDigest>,
+}
+
+/// A log file written during a run.
+#[derive(Debug, Clone, Serialize)]
+pub struct LogDigest {
+    pub path: PathBuf,
+    pub bytes: u64,
+    /// Lines mentioning errors, disabled or incompatible plugins, missing files…
+    pub findings: Vec<String>,
+    /// The last lines.
+    pub tail: Vec<String>,
+}
+
+/// What a supervised run came to.
+struct Ran {
+    exit_code: Option<i32>,
+    timed_out: bool,
+    program: PathBuf,
+    view: PathBuf,
 }
 
 /// Where a run's writes go.
@@ -95,7 +125,7 @@ impl Game {
         args.extend(opts.args.iter().cloned());
         let load_order_files = if self.has_load_order() { self.deploy_load_order()? } else { Vec::new() };
         let target = Target { upper: self.overwrite_dir(), exclude: None };
-        let mut report = self.run_in_view(&exe, &args, None, &target, self.launch_mode(opts.mode))?;
+        let mut report = self.run_in_view(&exe, &args, None, &target, self.launch_mode(opts.mode), opts.timeout)?;
         report.load_order_files = load_order_files;
         Ok(report)
     }
@@ -150,23 +180,47 @@ impl Game {
         cwd: Option<&Path>,
         target: &Target,
         mode: Mode,
+        timeout: Option<Duration>,
     ) -> Result<LaunchReport> {
         std::fs::create_dir_all(&target.upper).ctx(|| format!("creating {}", target.upper.display()))?;
         let before = crate::fsx::walk_files(&target.upper).map_or(0, |f| f.len());
         let layers = self.layer_dirs(target.exclude.as_deref())?;
-        let (exit_code, program, game_view) = match mode {
-            Mode::Mount => self.run_mounted(exe, args, cwd, &layers, &target.upper)?,
-            Mode::Hook => self.run_hooked(exe, args, cwd, &layers, &target.upper)?,
+        let started = SystemTime::now();
+        let ran = match mode {
+            Mode::Mount => self.run_mounted(exe, args, cwd, &layers, &target.upper, timeout)?,
+            Mode::Hook => self.run_hooked(exe, args, cwd, &layers, &target.upper, timeout)?,
         };
         let after = crate::fsx::walk_files(&target.upper).map_or(0, |f| f.len());
         Ok(LaunchReport {
             mode,
-            program,
-            game_view,
-            exit_code,
+            program: ran.program,
+            game_view: ran.view,
+            exit_code: ran.exit_code,
+            timed_out: ran.timed_out,
             captured: after.saturating_sub(before),
             load_order_files: Vec::new(),
+            logs: self.read_logs(started),
         })
+    }
+
+    /// The logs the plugin lists that were written since `since`.
+    fn read_logs(&self, since: SystemTime) -> Vec<LogDigest> {
+        // Logs are stamped a moment before the clock we read when the run began.
+        let since = since.checked_sub(Duration::from_secs(2)).unwrap_or(since);
+        let mut found: Vec<(SystemTime, PathBuf)> = self
+            .spec()
+            .logs
+            .iter()
+            .filter_map(|t| crate::paths::expand_glob(t, Some(self.root())).ok())
+            .flatten()
+            .filter_map(|p| {
+                let modified = std::fs::metadata(&p).ok().filter(std::fs::Metadata::is_file)?.modified().ok()?;
+                (modified >= since).then_some((modified, p))
+            })
+            .collect();
+        found.sort_by_key(|(m, _)| std::cmp::Reverse(*m));
+        found.dedup_by(|a, b| a.1 == b.1);
+        found.into_iter().take(8).filter_map(|(_, p)| digest_log(&p)).collect()
     }
 
     /// Enabled mod folders, highest priority first.
@@ -196,7 +250,8 @@ impl Game {
         cwd: Option<&Path>,
         layers: &[(String, PathBuf)],
         upper: &Path,
-    ) -> Result<(Option<i32>, PathBuf, PathBuf)> {
+        timeout: Option<Duration>,
+    ) -> Result<Ran> {
         use openvfs::{FileSystem, MemoryFs, OverlayFs, PhysicalFs, Vfs};
         let vfs_err = |e: openvfs::VfsError| Error::Vfs(e.to_string());
         let runtime = Arc::new(MemoryFs::new());
@@ -240,10 +295,19 @@ impl Game {
         let args: Vec<String> = args.iter().map(|a| a.replace("{game}", &view.display().to_string())).collect();
         let dir =
             cwd.map(Path::to_path_buf).or_else(|| program.parent().map(Path::to_path_buf)).unwrap_or(view.clone());
-        let status = Command::new(&program).args(&args).current_dir(&dir).stdout(child_stdout()).status();
+        let child = Command::new(&program)
+            .args(&args)
+            .current_dir(&dir)
+            .stdout(child_stdout())
+            .spawn()
+            .ctx(|| format!("starting {}", program.display()));
+        // The view must outlive every process started from it: a launcher
+        // (a script extender's loader) exits at once and leaves the game
+        // running, and unmounting under that game kills it.
+        let outcome = child.and_then(|c| supervise(c, &view, timeout));
         drop(mount);
-        let status = status.ctx(|| format!("starting {}", program.display()))?;
-        Ok((status.code(), program, view))
+        let outcome = outcome?;
+        Ok(Ran { exit_code: outcome.exit_code, timed_out: outcome.timed_out, program, view })
     }
 
     #[cfg(not(windows))]
@@ -254,7 +318,8 @@ impl Game {
         _cwd: Option<&Path>,
         _layers: &[(String, PathBuf)],
         _upper: &Path,
-    ) -> Result<(Option<i32>, PathBuf, PathBuf)> {
+        _timeout: Option<Duration>,
+    ) -> Result<Ran> {
         Err(Error::Vfs("mount mode needs Windows with WinFsp".into()))
     }
 
@@ -265,7 +330,8 @@ impl Game {
         cwd: Option<&Path>,
         layers: &[(String, PathBuf)],
         upper: &Path,
-    ) -> Result<(Option<i32>, PathBuf, PathBuf)> {
+        timeout: Option<Duration>,
+    ) -> Result<Ran> {
         let (inject, dll) = openvfs_binaries(self.loom.config.openvfs_dir.as_deref())?;
         let config = serde_json::json!({
             "virtual_root": self.root(),
@@ -294,7 +360,7 @@ impl Game {
             },
             Path::to_path_buf,
         );
-        let status = Command::new(&inject)
+        let child = Command::new(&inject)
             .arg("--dll")
             .arg(&dll)
             .arg("--")
@@ -303,10 +369,191 @@ impl Game {
             .current_dir(&dir)
             .env("OPENVFS_HOOK_CONFIG", &config_path)
             .stdout(child_stdout())
-            .status()
+            .spawn()
             .ctx(|| format!("starting {}", inject.display()))?;
-        Ok((status.code(), program, view))
+        let (exit_code, timed_out) = wait_or_kill(child, timeout)?;
+        Ok(Ran { exit_code, timed_out, program, view })
     }
+}
+
+/// Waits for `child`, killing it when `timeout` passes first.
+fn wait_or_kill(mut child: std::process::Child, timeout: Option<Duration>) -> Result<(Option<i32>, bool)> {
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().ctx(|| "waiting for the program".to_owned())? {
+            return Ok((status.code(), false));
+        }
+        if timeout.is_some_and(|t| started.elapsed() >= t) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok((None, true));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+#[cfg(windows)]
+struct Supervised {
+    exit_code: Option<i32>,
+    timed_out: bool,
+}
+
+/// Ids of the processes running a program from inside `view` (the mount).
+#[cfg(windows)]
+fn view_processes(sys: &mut sysinfo::System, view: &Path) -> Vec<sysinfo::Pid> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+    let norm = |p: &Path| p.display().to_string().replace('/', "\\").to_lowercase();
+    let prefix = format!("{}\\", norm(view).trim_end_matches('\\'));
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+    );
+    sys.processes()
+        .iter()
+        .filter(|(_, p)| p.exe().is_some_and(|e| norm(e).starts_with(&prefix)))
+        .map(|(pid, _)| *pid)
+        .collect()
+}
+
+/// Waits for the program and everything it started from the view, up to
+/// `timeout`; whatever still runs then is stopped.
+#[cfg(windows)]
+fn supervise(mut child: std::process::Child, view: &Path, timeout: Option<Duration>) -> Result<Supervised> {
+    use std::time::Instant;
+    let started = Instant::now();
+    let deadline = timeout.map(|t| started + t);
+    let mut sys = sysinfo::System::new();
+    let mut exited: Option<(Option<i32>, Instant)> = None;
+    let mut seen_others = false;
+    let mut timed_out = false;
+    loop {
+        if exited.is_none()
+            && let Some(status) = child.try_wait().ctx(|| "waiting for the program".to_owned())?
+        {
+            exited = Some((status.code(), Instant::now()));
+        }
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            timed_out = true;
+            break;
+        }
+        if let Some((_, at)) = exited {
+            let running = !view_processes(&mut sys, view).is_empty();
+            // A launcher exits within seconds and leaves the game it started;
+            // give that game time to show up. A program that ran for a while
+            // has nothing more to wait for once nothing runs from the view.
+            let grace =
+                if started.elapsed() < Duration::from_secs(20) { Duration::from_secs(3) } else { Duration::ZERO };
+            if running {
+                seen_others = true;
+            } else if seen_others || at.elapsed() >= grace {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    if timed_out {
+        // Stop the program, what runs from the view, and everything those
+        // started, then wait until the view is free to unmount.
+        for _ in 0..20 {
+            let mut doomed: std::collections::HashSet<sysinfo::Pid> =
+                view_processes(&mut sys, view).into_iter().collect();
+            if exited.is_none() {
+                doomed.insert(sysinfo::Pid::from_u32(child.id()));
+            }
+            loop {
+                let more: Vec<_> = sys
+                    .processes()
+                    .iter()
+                    .filter(|(pid, p)| !doomed.contains(*pid) && p.parent().is_some_and(|pp| doomed.contains(&pp)))
+                    .map(|(pid, _)| *pid)
+                    .collect();
+                if more.is_empty() {
+                    break;
+                }
+                doomed.extend(more);
+            }
+            if doomed.is_empty() {
+                break;
+            }
+            for pid in &doomed {
+                if let Some(p) = sys.process(*pid) {
+                    p.kill();
+                }
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            if exited.is_none() {
+                exited =
+                    child.try_wait().ctx(|| "waiting for the program".to_owned())?.map(|s| (s.code(), Instant::now()));
+            }
+        }
+        if exited.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    Ok(Supervised { exit_code: exited.and_then(|(code, _)| code), timed_out })
+}
+
+/// Words that make a log line worth showing.
+const LOG_KEYWORDS: &[&str] = &[
+    "error",
+    "fatal",
+    "fail",
+    "disabled",
+    "incompatible",
+    "crash",
+    "exception",
+    "could not",
+    "couldn't",
+    "unable",
+    "missing",
+    "not found",
+    "invalid",
+    "refus",
+    "no version",
+    "requires",
+    "warning",
+];
+
+fn shorten_line(line: &str) -> String {
+    let line = line.trim();
+    if line.chars().count() <= 240 {
+        line.to_owned()
+    } else {
+        let mut cut: String = line.chars().take(240).collect();
+        cut.push('…');
+        cut
+    }
+}
+
+/// The lines of a log that look like problems, and its end.
+fn digest_log(path: &Path) -> Option<LogDigest> {
+    use std::io::{Read, Seek, SeekFrom};
+    // Logs can be large; the problems that matter are in the last part.
+    const WINDOW: u64 = 512 * 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let bytes = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(bytes.saturating_sub(WINDOW))).ok()?;
+    let mut raw = Vec::new();
+    file.read_to_end(&mut raw).ok()?;
+    let text = String::from_utf8_lossy(&raw);
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let mut findings: Vec<String> = Vec::new();
+    for l in &lines {
+        let lower = l.to_lowercase();
+        if LOG_KEYWORDS.iter().any(|k| lower.contains(k)) {
+            let l = shorten_line(l);
+            if findings.last() != Some(&l) {
+                findings.push(l);
+            }
+            if findings.len() >= 40 {
+                break;
+            }
+        }
+    }
+    let tail = lines.iter().rev().take(12).rev().map(|l| shorten_line(l)).collect();
+    Some(LogDigest { path: path.to_path_buf(), bytes, findings, tail })
 }
 
 /// A launched program's stdout goes to our stderr: our stdout carries
@@ -350,4 +597,60 @@ pub fn openvfs_binaries(configured: Option<&Path>) -> Result<(PathBuf, PathBuf)>
          or install WinFsp (winget install WinFsp.WinFsp) to use mount mode"
             .into(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fmt::Write as _;
+
+    #[test]
+    fn a_log_is_reduced_to_what_matters() {
+        let t = tempfile::tempdir().unwrap();
+        let log = t.path().join("skse64.log");
+        let mut text = String::from("SKSE64 runtime: 1.6.1179\nchecking plugin a.dll\n");
+        text.push_str("plugin b.dll (00000000 b 00000000) disabled, no version data\n");
+        text.push_str("plugin b.dll (00000000 b 00000000) disabled, no version data\n");
+        text.push_str("plugin c.dll loaded correctly\n");
+        text.push_str("FATAL: could not load d.dll\n");
+        for i in 0..30 {
+            writeln!(text, "noise line {i}").unwrap();
+        }
+        std::fs::write(&log, text).unwrap();
+        let d = digest_log(&log).unwrap();
+        assert_eq!(
+            d.findings,
+            ["plugin b.dll (00000000 b 00000000) disabled, no version data", "FATAL: could not load d.dll"],
+            "repeated lines count once"
+        );
+        assert_eq!(d.tail.len(), 12);
+        assert_eq!(d.tail.last().unwrap(), "noise line 29");
+        assert!(digest_log(&t.path().join("missing.log")).is_none());
+    }
+
+    #[test]
+    fn long_logs_and_lines_are_bounded() {
+        let t = tempfile::tempdir().unwrap();
+        let log = t.path().join("big.log");
+        let mut text = String::new();
+        for i in 0..500 {
+            writeln!(text, "error number {i}: {}", "x".repeat(400)).unwrap();
+        }
+        std::fs::write(&log, text).unwrap();
+        let d = digest_log(&log).unwrap();
+        assert_eq!(d.findings.len(), 40);
+        assert!(d.findings.iter().all(|l| l.chars().count() <= 241));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_outlives_the_timeout_is_stopped() {
+        let child = Command::new("cmd").args(["/c", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
+        let started = std::time::Instant::now();
+        let (code, timed_out) = wait_or_kill(child, Some(Duration::from_millis(600))).unwrap();
+        assert!(timed_out && code.is_none());
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let quick = Command::new("cmd").args(["/c", "exit 3"]).spawn().unwrap();
+        assert_eq!(wait_or_kill(quick, Some(Duration::from_secs(30))).unwrap(), (Some(3), false));
+    }
 }

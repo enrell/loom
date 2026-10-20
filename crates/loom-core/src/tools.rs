@@ -110,7 +110,7 @@ impl Game {
         args.extend(extra_args.iter().cloned());
         let cwd = exe.parent().map(Path::to_path_buf);
         let run =
-            self.run_in_view(&exe.display().to_string(), &args, cwd.as_deref(), &target, self.launch_mode(mode))?;
+            self.run_in_view(&exe.display().to_string(), &args, cwd.as_deref(), &target, self.launch_mode(mode), None)?;
         Ok(ToolReport { tool: t.id, run, output_mod })
     }
 

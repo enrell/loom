@@ -2,7 +2,7 @@
 [plugin]
 id = "github.com/enrell/loom/plugins/skyrimse"
 name = "The Elder Scrolls V: Skyrim Special Edition"
-version = "0.1.0"
+version = "0.2.0"
 kind = "game"
 description = "Game support for The Elder Scrolls V: Skyrim Special Edition: detection, mod layout, load order, script extender and tools."
 authors = ["Loom contributors"]
@@ -18,6 +18,9 @@ executables = [
   { id = "skse", name = "SKSE", path = "skse64_loader.exe", optional = true },
   { id = "launcher", name = "Skyrim Launcher", path = "SkyrimSELauncher.exe", optional = true },
 ]
+# Logs the game and SKSE plugins write; read after a launch. The folder name
+# differs per store ("Skyrim Special Edition", "... GOG", "... EPIC").
+logs = ["%MYGAMES%/Skyrim Special Edition*/SKSE/*.log"]
 
 [game.detect]
 steam = [489830]
@@ -30,6 +33,13 @@ data_dir = "Data"
 data_markers = ["*.esp", "*.esm", "meshes", "textures", "scripts", "interface", "sound", "music", "strings", "seq", "video", "shaders", "materials", "*.bsa", "*.esl", "skse", "lodsettings", "grass", "shadersfx", "calientetools", "dyndolod", "nemesis_engine", "netscriptframework", "platform"]
 root_markers = ["skse64_loader.exe", "skse64_*.dll", "enbseries", "enblocal.ini", "d3d11.dll", "d3dcompiler_46e.dll", "dxgi.dll", "reshade-shaders"]
 fallback = "data"
+
+# SKSE plugins (DLLs) are checked against the game's version and SKSE's own
+# version before the game starts.
+[game.native_plugins]
+dir = "Data/SKSE/Plugins"
+kind = "skse"
+loader = "skse64_loader.exe"
 
 [game.load_order]
 format = "plugins-txt"

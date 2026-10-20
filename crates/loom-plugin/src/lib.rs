@@ -118,6 +118,15 @@ pub struct GameSpec {
     pub mods: ModLayout,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_order: Option<LoadOrder>,
+    /// Native plugins (DLLs) a script extender loads from a game folder, so
+    /// Loom can check them against the game's version before it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_plugins: Option<NativePlugins>,
+    /// Log files the game and its extenders write (templates; a `*` may stand
+    /// for part of any path component). After a launch Loom reads the ones that
+    /// changed and reports the lines that matter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -200,6 +209,28 @@ pub enum Fallback {
     /// Each top-level folder is its own mod package (SMAPI, BepInEx plugins):
     /// keep the folder and put it under `data_dir`.
     Package,
+}
+
+/// `[game.native_plugins]`: DLLs a script extender loads, checked by
+/// `loom doctor` against the game's executable version.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativePlugins {
+    /// Folder (relative to the game root) the extender loads DLLs from,
+    /// e.g. `Data/SKSE/Plugins`.
+    pub dir: String,
+    pub kind: NativePluginKind,
+    /// The extender's loader, relative to the game root (`skse64_loader.exe`).
+    /// Plugins without it installed are never loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NativePluginKind {
+    /// Skyrim Script Extender: plugins export `SKSEPlugin_Version`.
+    Skse,
 }
 
 /// `[game.load_order]`: the order the game loads its plugin files in.
@@ -466,6 +497,15 @@ fn validate_game(g: &GameSpec, p: &mut Vec<String>) {
     for m in g.mods.data_markers.iter().chain(&g.mods.root_markers) {
         check_relative(m, "game.mods marker", p);
     }
+    if let Some(np) = &g.native_plugins {
+        check_relative(&np.dir, "game.native_plugins.dir", p);
+        if let Some(l) = &np.loader {
+            check_relative(l, "game.native_plugins.loader", p);
+        }
+    }
+    for l in &g.logs {
+        check_template(l, "game.logs", p);
+    }
     if let Some(lo) = &g.load_order {
         check_template(&lo.plugins_file, "game.load_order.plugins_file", p);
         if let Some(f) = &lo.loadorder_file {
@@ -636,5 +676,47 @@ exe = ["xTranslator.exe"]
         assert!(is_semver("0.1.0-beta.1"));
         assert!(!is_semver("v1.2.3"));
         assert!(!is_semver("1.2"));
+    }
+
+    #[test]
+    fn native_plugins_and_logs_parse_and_are_checked() {
+        // `logs` is a plain key of [game], so it goes before the sub-tables.
+        let manifest = GOOD
+            .replace("executables = [", "logs = [\"%MYGAMES%/Skyrim Special Edition*/SKSE/*.log\"]\nexecutables = [")
+            .replace(
+                "[game.detect]",
+                "[game.native_plugins]\ndir = \"Data/SKSE/Plugins\"\nkind = \"skse\"\nloader = \"skse64_loader.exe\"\n\n[game.detect]",
+            );
+        let m = Manifest::parse(&manifest).unwrap();
+        let g = m.game.as_ref().unwrap();
+        let np = g.native_plugins.as_ref().unwrap();
+        assert_eq!(
+            (np.dir.as_str(), np.kind, np.loader.as_deref()),
+            ("Data/SKSE/Plugins", NativePluginKind::Skse, Some("skse64_loader.exe"))
+        );
+        assert_eq!(g.logs, ["%MYGAMES%/Skyrim Special Edition*/SKSE/*.log"]);
+        assert_eq!(Manifest::parse(&m.to_toml()).unwrap(), m);
+        // Paths that climb out, and log templates without a known base, are refused.
+        let bad = manifest
+            .replace("dir = \"Data/SKSE/Plugins\"", "dir = \"../Plugins\"")
+            .replace("%MYGAMES%/Skyrim", "C:/Skyrim");
+        let Err(Error::Invalid(Problems(p))) = Manifest::parse(&bad) else { panic!("should be invalid") };
+        assert!(p.iter().any(|x| x.contains("native_plugins.dir")), "{p:#?}");
+        assert!(p.iter().any(|x| x.contains("game.logs")), "{p:#?}");
+        // Both are optional.
+        assert!(Manifest::parse(GOOD).unwrap().game.unwrap().native_plugins.is_none());
+    }
+
+    #[test]
+    fn the_bundled_skyrim_plugin_declares_its_script_extender() {
+        let m = Manifest::parse(include_str!("../../../plugins/skyrimse/loom-plugin.toml")).unwrap();
+        let g = m.game.unwrap();
+        let np = g.native_plugins.expect("native_plugins");
+        assert_eq!((np.dir.as_str(), np.loader.as_deref()), ("Data/SKSE/Plugins", Some("skse64_loader.exe")));
+        assert!(g.logs.iter().any(|l| l.contains("SKSE")));
+        assert!(
+            g.executables.iter().any(|e| Some(&e.path) == np.loader.as_ref()),
+            "the loader is a launchable executable"
+        );
     }
 }

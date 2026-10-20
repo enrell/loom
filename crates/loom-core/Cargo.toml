@@ -28,6 +28,9 @@ tokio = { version = "1", features = ["rt", "net", "time"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2", "lzma"] }
 # The virtual file system. Sibling checkout for now (see README: Building).
 openvfs = { package = "open-vfs", path = "../../../openvfs/crates/openvfs" }
+roxmltree = "0.21.1"
+goblin = { version = "0.10", default-features = false, features = ["std", "pe32", "pe64"] }
+sysinfo = { version = "0.38", default-features = false, features = ["system", "disk"] }
 
 [target.'cfg(windows)'.dependencies]
 openvfs-winfsp = { path = "../../../openvfs/crates/openvfs-winfsp" }
