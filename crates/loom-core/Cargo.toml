@@ -25,6 +25,10 @@ ureq = "3"
 wreq = { version = "0.16", features = ["gzip", "brotli", "deflate", "zstd"] }
 wreq-util = "0.2"
 tokio = { version = "1", features = ["rt", "net", "time"] }
+# Drives a real browser for `loom nexus login` over the DevTools protocol. The
+# debugging endpoint is a plain ws:// socket on localhost, so only the
+# handshake is needed here — not TLS.
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2", "lzma"] }
 # The virtual file system. Sibling checkout for now (see README: Building).
 openvfs = { package = "open-vfs", path = "../../../openvfs/crates/openvfs" }

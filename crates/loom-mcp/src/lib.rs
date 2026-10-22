@@ -30,7 +30,7 @@ loom_game_info reports the game's exact version and store: script extender mods 
 Installs report what was installed and which FOMOD answers were guessed; to change an answer use loom_fomod_options and loom_mod_reinstall with choices, never unpack archives or copy files by hand. \
 Check a setup with loom_doctor (it reads plugin DLLs and reports ones that will not load on this game version) before starting the game; loom_launch with timeout tests a start and returns the game's log findings.";
 
-type Handler = fn(&Loom, &Value) -> loom_core::Result<Value>;
+type Handler = fn(&mut Loom, &Value) -> loom_core::Result<Value>;
 
 struct Tool {
     name: &'static str,
@@ -427,6 +427,23 @@ fn tools() -> Vec<Tool> {
             handler: |l, _| to_json(l.nexus_status()?),
         },
         Tool {
+            name: "loom_nexus_login",
+            description: "Sign in to Nexus Mods in a real browser and save the session, so downloads work without the desktop app. Opens a browser window: the user signs in there, then this returns the cookie names it captured and whether Cloudflare accepted the session. The user's real browser is not touched (a throwaway profile is used and deleted afterwards).",
+            params: &[
+                ("timeout", "integer", "Seconds to wait for the user to sign in (default 360)", false),
+                ("browser", "string", "Browser executable to use instead of looking for Edge or Chrome", false),
+                ("keep_open", "boolean", "Leave the browser open afterwards, to sign in again in that window", false),
+            ],
+            handler: |l, a| {
+                let opts = loom_core::nexus::login::Options {
+                    timeout: std::time::Duration::from_secs(a.get("timeout").and_then(Value::as_u64).unwrap_or(360)),
+                    browser: opt_str(a, "browser").map(PathBuf::from),
+                    keep_open: a.get("keep_open").and_then(Value::as_bool).unwrap_or(false),
+                };
+                to_json(l.nexus_login(&opts)?)
+            },
+        },
+        Tool {
             name: "loom_nexus_search",
             description: "Search Nexus Mods for a game's mods by name, best-endorsed first (empty query lists the game's top mods).",
             params: &[
@@ -592,7 +609,7 @@ pub fn handle(home: &PathBuf, msg: &Value) -> Option<Value> {
             match tools().into_iter().find(|t| t.name == name) {
                 None => Err((-32602, format!("unknown tool {name:?}"))),
                 Some(t) => {
-                    let out = Loom::open(home).and_then(|l| (t.handler)(&l, &args));
+                    let out = Loom::open(home).and_then(|mut l| (t.handler)(&mut l, &args));
                     Ok(match out {
                         Ok(v) => json!({
                             "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).expect("json") }],

@@ -18,6 +18,7 @@ machine-readable output; `--home <dir>` or `LOOM_HOME` selects another library.
 | `loom doctor <game>` | problems with fixes |
 | `loom profile list / new / switch / remove <game>` | profiles |
 | `loom nexus status / search / info / files / download` | Nexus Mods (`download --expect "Name" --choice …`) |
+| `loom nexus login [--timeout secs] [--browser <exe>] [--keep-open]` | sign in on a real browser and save the session; opens a window for the user to sign in |
 | `loom nexus install-many <game> <list.json>` | install several mods from `[{"mod_id": 266, "expect": "Name"}, …]` |
 | `loom downloads list / clean <game>` | archives in the downloads folder; free the space |
 | `loom nxm <link>` | download an `nxm://` link |
@@ -29,7 +30,7 @@ machine-readable output; `--home <dir>` or `LOOM_HOME` selects another library.
 | `loom mcp` | MCP server on stdio |
 
 `loom agents setup` connects Claude Code, Claude Desktop, Codex CLI, Cursor, VS Code
-(Copilot), OpenCode, Gemini CLI, Antigravity CLI (`agy`), Grok CLI, Pi and MiniMax Code,
-on Windows and in each WSL distribution where they are installed.
+(Copilot), OpenCode, Gemini CLI, Antigravity CLI (`agy`), Grok CLI, Pi, MiniMax Code
+and DeepSeek Harness, on Windows and in each WSL distribution where they are installed.
 
 The workflows in the other references apply unchanged; only the syntax differs.

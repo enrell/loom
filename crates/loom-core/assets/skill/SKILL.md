@@ -59,6 +59,9 @@ Read the file that matches the request before acting; read several if needed.
   key or cookies.
 - Mod ids come from `loom_nexus_search`, not memory; pass `expect` with the name
   when installing.
+- When `loom_nexus_status` reports no Cloudflare clearance, offer
+  `loom_nexus_login`: it opens a browser window the user signs in to. It is
+  interactive, so ask before running it.
 - Ask before removing mods (`loom_mod_remove` is irreversible) or changing
   profiles the user didn't mention.
 - Only call `loom_launch` when the user asked to play: it starts the game.

@@ -15,7 +15,9 @@
 //!
 //! See the nexusmods-frontend-api wiki, "06 — Fluxo de download".
 
+mod cdp;
 mod gql;
+pub mod login;
 mod www;
 
 use std::io::{Read, Write};
@@ -494,6 +496,15 @@ fn download_link(
     }
 }
 
+/// Whether a saved session carries Cloudflare's clearance. Without it the
+/// `www` hop is refused no matter how valid the rest of the cookies are.
+fn has_clearance(session: &www::Session) -> bool {
+    session
+        .cookies
+        .split(';')
+        .any(|piece| piece.trim_start().strip_prefix("cf_clearance=").is_some_and(|v| !v.is_empty()))
+}
+
 impl Loom {
     /// The API key from the config or `NEXUS_API_KEY`.
     fn nexus_key(&self) -> Option<String> {
@@ -517,6 +528,25 @@ impl Loom {
     /// which keeps the session warm in the background.
     pub fn nexus_probe(&self) -> bool {
         self.nexus_session().is_some_and(|session| www::probe(&session))
+    }
+
+    /// Signs in to Nexus Mods from a real browser and saves the session, so
+    /// downloads work without the desktop app. Inside WSL this runs the Windows
+    /// build, which writes this same library.
+    pub fn nexus_login(&mut self, opts: &login::Options) -> Result<login::Login> {
+        let delegated = crate::wsl::inside();
+        let session = login::capture(opts)?;
+        self.config.nexus_cookies = Some(session.header);
+        self.config.nexus_user_agent = Some(session.user_agent.clone());
+        self.save_config()?;
+        let live = self.nexus_probe();
+        Ok(login::Login {
+            names: session.names,
+            user_agent: session.user_agent,
+            has_clearance: session.has_clearance,
+            live,
+            delegated,
+        })
     }
 
     /// Checks what Nexus Mods downloads will use (validating a saved key live).
@@ -550,7 +580,17 @@ impl Loom {
             }
         } else if incomplete_session {
             status.problem = Some(
-                "saved Nexus cookies have no user agent — capture the session again in Settings → Nexus Mods"
+                "saved Nexus cookies have no user agent — sign in again with `loom nexus login` \
+                 (or capture the session again in Settings → Nexus Mods)"
+                    .to_owned(),
+            );
+        } else if session.as_ref().is_some_and(|s| !has_clearance(s)) {
+            // Cookies and a user agent are not enough on their own: Cloudflare
+            // refuses the `www` hop without the clearance it issues on a real
+            // page load. This used to look like a working session.
+            status.problem = Some(
+                "the saved Nexus session has no Cloudflare clearance, so every download to \
+                 www.nexusmods.com is refused — sign in again with `loom nexus login`"
                     .to_owned(),
             );
         } else if session.is_none() {
@@ -1392,5 +1432,29 @@ mod tests {
             sanitize_uri("https://supporter-files.nexus-cdn.com/1704/12604/SkyUI SDK-12604-1-0.zip?md5=abc"),
             "https://supporter-files.nexus-cdn.com/1704/12604/SkyUI%20SDK-12604-1-0.zip?md5=abc"
         );
+    }
+
+    #[test]
+    fn a_clearance_is_looked_for_by_name() {
+        let with = www::Session { cookies: "nexusmods_session=abc; cf_clearance=xyz".into(), user_agent: "ua".into() };
+        let without = www::Session { cookies: "nexusmods_session=abc; __cf_bm=xyz".into(), user_agent: "ua".into() };
+        let empty = www::Session { cookies: "cf_clearance=".into(), user_agent: "ua".into() };
+        assert!(has_clearance(&with));
+        assert!(!has_clearance(&without), "__cf_bm is not the clearance");
+        assert!(!has_clearance(&empty), "an empty clearance is not one");
+    }
+
+    #[test]
+    fn a_session_without_a_clearance_says_so() {
+        // Cookies and a user agent alone used to look like a working session,
+        // and every download then failed behind Cloudflare.
+        let dir = tempfile::tempdir().unwrap();
+        let mut loom = Loom::open(dir.path()).unwrap();
+        loom.config.nexus_cookies = Some("nexusmods_session=abc".into());
+        loom.config.nexus_user_agent = Some("Mozilla/5.0".into());
+        let status = loom.nexus_status().unwrap();
+        assert_eq!(status.mode, "session", "the mode still says what is configured");
+        let problem = status.problem.expect("a session with no clearance is reported");
+        assert!(problem.contains("loom nexus login"), "the problem should say how to fix it");
     }
 }

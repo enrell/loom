@@ -67,6 +67,7 @@ Install from source (below), open the app, pick your game and install mods from
 ```
 loom market install skyrimse            # add game support (hash-verified)
 loom game add skyrimse                  # finds the game (Steam, GOG, registry)
+loom nexus login                        # sign in to Nexus Mods in a real browser
 loom nexus download skyrimse 12604      # download + install from Nexus Mods
 loom mod install skyrimse SkyUI.7z      # or install an archive you already have
 loom mod fomod skyrimse Some.7z         # a FOMOD installer's options and the answers Loom would use

@@ -346,6 +346,19 @@ enum ConfigCmd {
 enum NexusCmd {
     /// Whether Nexus Mods downloads are ready (API key or captured session).
     Status,
+    /// Sign in to Nexus Mods in a real browser and save the session, so
+    /// downloads work without the desktop app.
+    Login {
+        /// How long to wait for you to sign in.
+        #[arg(long, default_value_t = 360)]
+        timeout: u64,
+        /// A browser to use instead of looking for Edge or Chrome.
+        #[arg(long)]
+        browser: Option<PathBuf>,
+        /// Leave the browser open afterwards, to sign in again in that window.
+        #[arg(long)]
+        keep_open: bool,
+    },
     /// Search a game's mods on Nexus Mods, best-endorsed first.
     Search {
         game: String,
@@ -983,6 +996,30 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                 }];
                 lines.extend(s.problem.clone());
                 Out::new(&s, lines.join("\n"))
+            }
+            NexusCmd::Login { timeout, browser, keep_open } => {
+                let opts = loom_core::nexus::login::Options {
+                    timeout: std::time::Duration::from_secs(timeout),
+                    browser,
+                    keep_open,
+                };
+                let done = loom.nexus_login(&opts)?;
+                let mut lines =
+                    vec![format!("signed in: {} cookies saved ({})", done.names.len(), done.names.join(", "))];
+                if done.delegated {
+                    lines.push("the Windows build did the sign-in; Loom shares its library".into());
+                }
+                lines.push(if done.has_clearance {
+                    "Cloudflare clearance captured".to_owned()
+                } else {
+                    "no Cloudflare clearance: the downloads to www.nexusmods.com will be refused".to_owned()
+                });
+                lines.push(if done.live {
+                    "verified: the session passes Cloudflare right now".to_owned()
+                } else {
+                    "warning: Cloudflare did not accept the session just now; try again".to_owned()
+                });
+                Out::new(&done, lines.join("\n"))
             }
             NexusCmd::Search { game, query, count } => {
                 let query = query.join(" ");

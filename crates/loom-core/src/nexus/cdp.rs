@@ -1,0 +1,174 @@
+//! A Chrome DevTools Protocol client, just enough to drive a real browser from
+//! the command line.
+//!
+//! The browser's debugging endpoint is a plain `ws://` socket on localhost, so
+//! this needs no TLS: [`tungstenite`] is pulled in with `default-features =
+//! false` for that reason.
+//!
+//! Everything here is blocking and request/response. CDP also pushes
+//! unsolicited events (navigation, console, network), so [`Cdp::send`] reads
+//! past anything that does not carry the id it is waiting for.
+
+use serde::Serialize;
+use serde_json::{Value, json};
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{Message, WebSocket};
+
+use crate::error::{Error, Result};
+
+/// The socket `connect` hands back. Plain `ws://` never negotiates TLS, so the
+/// stream is never wrapped, but the type allows for it.
+type Socket = WebSocket<MaybeTlsStream<std::net::TcpStream>>;
+
+/// A browser page Loom is talking to over the DevTools protocol.
+pub struct Cdp {
+    sock: Socket,
+    next_id: u64,
+}
+
+impl Cdp {
+    /// Connects to a target's `webSocketDebuggerUrl` (from `/json/list`).
+    pub fn connect(url: &str) -> Result<Self> {
+        let (sock, _) =
+            tungstenite::connect(url).map_err(|e| Error::Network(format!("could not talk to the browser: {e}")))?;
+        // The browser dies mid-login often enough that a hung read would leave
+        // the command stuck forever.
+        if let MaybeTlsStream::Plain(tcp) = sock.get_ref() {
+            let _ = tcp.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+            let _ = tcp.set_write_timeout(Some(std::time::Duration::from_secs(30)));
+        }
+        Ok(Self { sock, next_id: 0 })
+    }
+
+    /// Calls a CDP method and returns its result.
+    pub fn send<P: Serialize>(&mut self, method: &str, params: P) -> Result<Value> {
+        self.next_id += 1;
+        let id = self.next_id;
+        let frame = json!({ "id": id, "method": method, "params": params });
+        self.write(&frame.to_string())?;
+
+        // Events arrive interleaved with replies; only ours ends this loop.
+        for _ in 0..512 {
+            let msg = self.read()?;
+            let Some(reply) = msg.as_object() else { continue };
+            if reply.get("id").and_then(Value::as_u64) != Some(id) {
+                continue;
+            }
+            if let Some(err) = reply.get("error") {
+                let detail = err.get("message").and_then(Value::as_str).unwrap_or("unknown");
+                return Err(Error::Network(format!("the browser refused {method}: {detail}")));
+            }
+            return Ok(reply.get("result").cloned().unwrap_or(Value::Null));
+        }
+        Err(Error::Network(format!("the browser never answered {method}")))
+    }
+
+    /// Evaluates JavaScript in the page and returns the value.
+    pub fn eval(&mut self, expr: &str) -> Result<Value> {
+        self.send(
+            "Runtime.evaluate",
+            json!({
+                "expression": expr,
+                "returnByValue": true,
+                "awaitPromise": true,
+            }),
+        )
+    }
+
+    /// Every cookie the browser currently holds.
+    pub fn cookies(&mut self) -> Result<Vec<Cookie>> {
+        let result = self.send("Network.getCookies", json!({}))?;
+        Ok(result
+            .get("cookies")
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(Cookie::from_json).collect())
+            .unwrap_or_default())
+    }
+
+    fn write(&mut self, text: &str) -> Result<()> {
+        self.sock
+            .send(Message::Text(text.into()))
+            .map_err(|e| Error::Network(format!("the browser stopped listening: {e}")))
+    }
+
+    fn read(&mut self) -> Result<Value> {
+        loop {
+            match self.sock.read() {
+                Ok(Message::Text(text)) => {
+                    return serde_json::from_str(&text)
+                        .map_err(|e| Error::Network(format!("the browser sent nonsense: {e}")));
+                }
+                Ok(Message::Ping(payload)) => {
+                    // tungstenite answers pings itself, but be explicit.
+                    let _ = self.sock.send(Message::Pong(payload));
+                }
+                Ok(Message::Close(_)) => {
+                    return Err(Error::Network("the browser closed the login window".into()));
+                }
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    return Err(Error::Network(
+                        "the browser stopped answering (the window may have been closed)".into(),
+                    ));
+                }
+                Err(e) => return Err(Error::Network(format!("the browser stopped listening: {e}"))),
+            }
+        }
+    }
+}
+
+/// One cookie as CDP reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cookie {
+    pub name: String,
+    pub value: String,
+    /// `.nexusmods.com`, `www.nexusmods.com`, … (no leading dot added).
+    pub domain: String,
+    /// `/` unless the cookie is scoped to a path.
+    pub path: String,
+}
+
+impl Cookie {
+    fn from_json(value: &Value) -> Option<Self> {
+        let field = |k: &str| value.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+        let name = value.get("name")?.as_str()?.to_owned();
+        if name.is_empty() {
+            return None;
+        }
+        Some(Self {
+            name,
+            value: field("value"),
+            domain: field("domain"),
+            path: {
+                let p = value.get("path").and_then(Value::as_str).unwrap_or("/").to_owned();
+                if p.is_empty() { "/".to_owned() } else { p }
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cookie(name: &str, domain: &str, path: &str, value: &str) -> Cookie {
+        Cookie { name: name.into(), value: value.into(), domain: domain.into(), path: path.into() }
+    }
+
+    #[test]
+    fn a_cookie_without_a_path_gets_the_root() {
+        let parsed = Cookie::from_json(&json!({
+            "name": "cf_clearance", "value": "abc", "domain": ".nexusmods.com"
+        }));
+        assert_eq!(
+            parsed,
+            Some(cookie("cf_clearance", ".nexusmods.com", "/", "abc")),
+            "an empty path means the whole site"
+        );
+    }
+
+    #[test]
+    fn a_cookie_without_a_name_is_dropped() {
+        assert_eq!(Cookie::from_json(&json!({ "value": "abc", "domain": ".x" })), None);
+    }
+}
