@@ -237,12 +237,11 @@ async function renderSearch(el: HTMLElement): Promise<void> {
   };
 
   const paint = () => {
-    const ids = new Set(installedFromNexus().keys());
-    const shown = loaded.filter((m) => matchesLocal(m, filter, ids));
     const n = activeFilterCount(filter);
     badge.textContent = n ? String(n) : "";
     filtersBtn.classList.toggle("on", n > 0);
     sortLabelEl.textContent = sortLabel(filter.sort);
+    const shown = shownMods();
     count.textContent = total
       ? `${total.toLocaleString()} mods${shown.length === loaded.length ? "" : ` · ${shown.length} of ${loaded.length} shown`}`
       : "";
@@ -252,6 +251,27 @@ async function renderSearch(el: HTMLElement): Promise<void> {
       : `<span class="t3">No filters</span><span class="spacer"></span><button class="btn sm ghost" id="f-clear">Clear all</button>`;
     cats.innerHTML = facetList(facets.categories, filter.category, "category");
     langs.innerHTML = facetList(facets.languages, filter.language, "language");
+  };
+
+  /** The results the local filters (installed, author) let through. */
+  const shownMods = () => {
+    const ids = new Set(installedFromNexus().keys());
+    return loaded.filter((m) => matchesLocal(m, filter, ids));
+  };
+
+  /** Puts the results on screen. The local filters narrow them here. */
+  const renderGrid = () => {
+    const mine = installedFromNexus();
+    const shown = shownMods();
+    if (!loaded.length) {
+      box.innerHTML = `<div class="empty"><h3>Nothing found${filter.query ? ` for “${esc(filter.query)}”` : ""}</h3><p>Try fewer words, or take a filter off.</p></div>`;
+      return;
+    }
+    if (!shown.length) {
+      box.innerHTML = `<div class="empty"><h3>No mod here fits the filter</h3><p>Take the filter off, or load more results.</p></div>`;
+      return;
+    }
+    box.innerHTML = `<div class="mod-grid">${shown.map((m) => tile(m, mine.has(m.mod_id))).join("")}</div>${loaded.length < total ? `<div class="more"><button class="btn" id="more">${icon("chevron-down", "sm")}Load more (${(total - loaded.length).toLocaleString()} left)</button></div>` : ""}`;
   };
 
   const load = async (reset: boolean) => {
@@ -274,10 +294,7 @@ async function renderSearch(el: HTMLElement): Promise<void> {
       return;
     }
     if (my !== seq) return;
-    const mine = installedFromNexus();
-    box.innerHTML = loaded.length
-      ? `<div class="mod-grid">${loaded.map((m) => tile(m, mine.has(m.mod_id))).join("")}</div>${loaded.length < total ? `<div class="more"><button class="btn" id="more">${icon("chevron-down", "sm")}Load more (${(total - loaded.length).toLocaleString()} left)</button></div>` : ""}`
-      : `<div class="empty"><h3>Nothing found${filter.query ? ` for “${esc(filter.query)}”` : ""}</h3><p>Try fewer words, or take a filter off.</p></div>`;
+    renderGrid();
     paint();
     if (filtersOpen) void loadFacets(k, my);
   };
@@ -347,7 +364,8 @@ async function renderSearch(el: HTMLElement): Promise<void> {
       else if (key === "author") { filter.author = ""; author.value = ""; }
       else if (key === "installed") filter.installed = "any";
       syncInputs();
-      reload();
+      // The author and the installed ones narrow the results already here.
+      if (key === "author" || key === "installed") { renderGrid(); paint(); } else reload();
       return;
     }
     if (t.closest("#f-clear")) {
@@ -378,8 +396,8 @@ async function renderSearch(el: HTMLElement): Promise<void> {
   select("f-updated", (v) => { filter.updated = v as BrowseFilter["updated"]; reload(); });
   select("f-created", (v) => { filter.created = v as BrowseFilter["created"]; reload(); });
   select("f-status", (v) => { filter.hasUpdates = v === "updates"; reload(); });
-  select("f-installed", (v) => { filter.installed = v as BrowseFilter["installed"]; paint(); });
-  author.addEventListener("input", () => { filter.author = author.value; paint(); });
+  select("f-installed", (v) => { filter.installed = v as BrowseFilter["installed"]; renderGrid(); paint(); });
+  author.addEventListener("input", () => { filter.author = author.value; renderGrid(); paint(); });
 
   box.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;

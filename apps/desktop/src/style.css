@@ -129,8 +129,12 @@ a:hover { text-decoration: underline; }
 select.input { cursor: pointer; padding-right: 8px; }
 .search { position: relative; display: flex; align-items: center; }
 .search > .i { position: absolute; left: 9px; color: var(--text-3); pointer-events: none; }
-.search .input { padding-left: 31px; width: 100%; }
+/* The hint sits on top of the field: the text keeps away from it, and the
+   hint goes away as soon as the field is in use. */
+.search .input { padding-left: 31px; padding-right: 54px; width: 100%; }
 .search kbd { position: absolute; right: 7px; }
+.search .input:focus ~ kbd, .search .input:not(:placeholder-shown) ~ kbd { display: none; }
+.search .input:focus, .search .input:not(:placeholder-shown) { padding-right: 12px; }
 kbd { font-family: var(--mono); font-size: 10.5px; color: var(--text-3); border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; line-height: 15px; }
 
 .seg { display: inline-flex; background: var(--raised); border-radius: var(--r-sm); padding: 2px; box-shadow: inset 0 0 0 1px var(--line); }
