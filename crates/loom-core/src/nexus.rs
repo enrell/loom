@@ -496,15 +496,6 @@ fn download_link(
     }
 }
 
-/// Whether a saved session carries Cloudflare's clearance. Without it the
-/// `www` hop is refused no matter how valid the rest of the cookies are.
-fn has_clearance(session: &www::Session) -> bool {
-    session
-        .cookies
-        .split(';')
-        .any(|piece| piece.trim_start().strip_prefix("cf_clearance=").is_some_and(|v| !v.is_empty()))
-}
-
 impl Loom {
     /// The API key from the config or `NEXUS_API_KEY`.
     fn nexus_key(&self) -> Option<String> {
@@ -584,15 +575,19 @@ impl Loom {
                  (or capture the session again in Settings → Nexus Mods)"
                     .to_owned(),
             );
-        } else if session.as_ref().is_some_and(|s| !has_clearance(s)) {
-            // Cookies and a user agent are not enough on their own: Cloudflare
-            // refuses the `www` hop without the clearance it issues on a real
-            // page load. This used to look like a working session.
-            status.problem = Some(
-                "the saved Nexus session has no Cloudflare clearance, so every download to \
-                 www.nexusmods.com is refused — sign in again with `loom nexus login`"
-                    .to_owned(),
-            );
+        } else if session.is_some() {
+            // Whether the saved session still gets past Cloudflare is the only
+            // question that matters, and the answer is not in the cookie jar:
+            // Cloudflare only issues a clearance when it challenges, so a session
+            // without one is normal and can still work. Ask the site.
+            status.problem = None;
+            if !self.nexus_probe() {
+                status.problem = Some(
+                    "Cloudflare is refusing the saved Nexus session, so downloads to \
+                     www.nexusmods.com will fail — `loom nexus login` captures it again"
+                        .to_owned(),
+                );
+            }
         } else if session.is_none() {
             status.problem = Some(
                 "downloads are not set up: save a Nexus API key (Premium) or capture a browser session (free) in Settings → Nexus Mods"
@@ -1435,26 +1430,12 @@ mod tests {
     }
 
     #[test]
-    fn a_clearance_is_looked_for_by_name() {
-        let with = www::Session { cookies: "nexusmods_session=abc; cf_clearance=xyz".into(), user_agent: "ua".into() };
-        let without = www::Session { cookies: "nexusmods_session=abc; __cf_bm=xyz".into(), user_agent: "ua".into() };
-        let empty = www::Session { cookies: "cf_clearance=".into(), user_agent: "ua".into() };
-        assert!(has_clearance(&with));
-        assert!(!has_clearance(&without), "__cf_bm is not the clearance");
-        assert!(!has_clearance(&empty), "an empty clearance is not one");
-    }
-
-    #[test]
-    fn a_session_without_a_clearance_says_so() {
-        // Cookies and a user agent alone used to look like a working session,
-        // and every download then failed behind Cloudflare.
+    fn a_library_with_no_credentials_says_what_to_do() {
+        // No session means no probe, so this stays offline.
         let dir = tempfile::tempdir().unwrap();
-        let mut loom = Loom::open(dir.path()).unwrap();
-        loom.config.nexus_cookies = Some("nexusmods_session=abc".into());
-        loom.config.nexus_user_agent = Some("Mozilla/5.0".into());
+        let loom = Loom::open(dir.path()).unwrap();
         let status = loom.nexus_status().unwrap();
-        assert_eq!(status.mode, "session", "the mode still says what is configured");
-        let problem = status.problem.expect("a session with no clearance is reported");
-        assert!(problem.contains("loom nexus login"), "the problem should say how to fix it");
+        assert_eq!(status.mode, "none");
+        assert!(status.problem.is_some_and(|p| p.contains("not set up")));
     }
 }

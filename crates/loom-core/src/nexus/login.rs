@@ -27,6 +27,8 @@ const SIGN_IN: &str = "https://users.nexusmods.com/auth/sign_in";
 /// Loading a real page on `www` is what makes Cloudflare issue the clearance.
 const CLEARANCE_PAGE: &str = "https://www.nexusmods.com/games";
 const POLL: Duration = Duration::from_secs(2);
+/// How often to say we are still waiting.
+const HEARTBEAT: Duration = Duration::from_secs(30);
 
 /// A captured browser session, not yet saved.
 #[derive(Debug, Clone)]
@@ -245,25 +247,32 @@ fn capture_with(browser: &mut Browser, port: u16, opts: &Options) -> Result<Sess
     let mut cdp = connect(browser, port, Duration::from_secs(30))?;
     cdp.send("Page.enable", json!({}))?;
     cdp.send("Network.enable", json!({}))?;
+    // Without this the page's execution context is never registered, and
+    // Runtime.evaluate — the only way to read the page — fails outright.
+    cdp.send("Runtime.enable", json!({}))?;
     // Nothing on a sign-in page should reach the disk.
     cdp.send("Browser.setDownloadBehavior", json!({ "behavior": "deny" }))?;
 
+    note("a browser window opened on a throwaway profile; your own browser is untouched");
     cdp.send("Page.navigate", json!({ "url": SIGN_IN }))?;
-    wait_for(
-        &mut cdp,
-        opts.timeout,
-        |cdp| Ok(cdp.cookies()?.iter().any(|c| c.name == "nexusmods_session")),
-        "signing in on nexusmods.com",
-    )?;
+    note(&format!("sign in at {SIGN_IN} in that window (waiting up to {}s)", opts.timeout.as_secs()));
+    wait_described(&mut cdp, opts.timeout, &mut signed_in, where_it_is, "you to sign in on nexusmods.com")?;
+    note("signed in");
 
-    // Cloudflare issues a clearance for a real page load on www.
+    // Cloudflare only hands out `cf_clearance` when it challenges, and a real
+    // browser is trusted enough to never be challenged — so most of the time
+    // there is no clearance to wait for. Load www anyway (a challenge may show
+    // up), give it a moment, and carry on either way: whether the saved
+    // session actually gets through is what `nexus_probe` answers afterwards.
+    note(&format!("loading {CLEARANCE_PAGE}"));
     cdp.send("Page.navigate", json!({ "url": CLEARANCE_PAGE }))?;
-    wait_for(
+    dismiss_consent(&mut cdp);
+    let _ = wait_for(
         &mut cdp,
-        Duration::from_secs(90),
-        |cdp| Ok(cdp.cookies()?.iter().any(|c| c.name == "cf_clearance")),
+        Duration::from_secs(25),
+        |cdp| Ok(has_clearance_cookie(cdp)? && !on_challenge(cdp)),
         "Cloudflare issuing a clearance",
-    )?;
+    );
 
     let user_agent = cdp
         .eval("navigator.userAgent")
@@ -286,6 +295,84 @@ fn capture_with(browser: &mut Browser, port: u16, opts: &Options) -> Result<Sess
         has_clearance: cookies.iter().any(|c| c.name == "cf_clearance"),
         user_agent,
     })
+}
+
+/// Tells the user what is happening: this waits on a person, for minutes.
+fn note(message: &str) {
+    eprintln!("loom: {message}");
+}
+
+/// What the browser is showing right now, for the heartbeat.
+fn where_it_is(cdp: &mut Cdp) -> String {
+    let page = match cdp.eval("location.href") {
+        Ok(v) => v.get("value").and_then(|v| v.as_str()).unwrap_or("(no url)").to_owned(),
+        Err(e) => format!("(page unreadable: {e})"),
+    };
+    let names: Vec<String> = cdp.cookies().unwrap_or_default().iter().map(|c| c.name.clone()).collect();
+    format!(" — at {page}; cookies: {}", if names.is_empty() { "none".into() } else { names.join(", ") })
+}
+
+/// Whether the browser is really signed in.
+///
+/// `nexusmods_session` alone proves nothing: the site hands one to anonymous
+/// visitors too, so waiting for it alone sails straight past a login that never
+/// happened. Signing in also takes the user off `/auth/`, so the two together
+/// mean an account is really attached to this profile.
+fn signed_in(cdp: &mut Cdp) -> Result<bool> {
+    if !cdp.cookies()?.iter().any(|c| c.name == "nexusmods_session") {
+        return Ok(false);
+    }
+    // Read the host too: mid-navigation the page can still be `about:blank`,
+    // whose pathname says nothing about signing in.
+    let (host, path) = cdp
+        .eval("location.hostname + '\\n' + location.pathname")
+        .ok()
+        .and_then(|v| v.get("value").and_then(|v| v.as_str()).map(str::to_owned))
+        .and_then(|s| s.split_once('\n').map(|(h, p)| (h.to_owned(), p.to_owned())))
+        .unwrap_or_default();
+    let on_nexus = host.eq_ignore_ascii_case("nexusmods.com") || host.to_ascii_lowercase().ends_with(".nexusmods.com");
+    Ok(on_nexus && !path.contains("sign_in") && !path.contains("register"))
+}
+
+/// The page's title, or None when it cannot be read.
+fn page_title(cdp: &mut Cdp) -> Option<String> {
+    cdp.eval("document.title").ok().and_then(|v| v.get("value").and_then(|v| v.as_str()).map(str::to_owned))
+}
+
+/// Whether the browser is sitting on a Cloudflare interstitial. A clearance
+/// cookie from a challenge that never finished is not a clearance.
+fn on_challenge(cdp: &mut Cdp) -> bool {
+    page_title(cdp).is_some_and(|t| {
+        let t = t.to_ascii_lowercase();
+        t.contains("just a moment") || t.contains("um momento") || t.contains("attention required")
+    })
+}
+
+fn has_clearance_cookie(cdp: &mut Cdp) -> Result<bool> {
+    Ok(cdp.cookies()?.iter().any(|c| c.name == "cf_clearance"))
+}
+
+/// Dismisses the site's consent dialog, which a fresh profile always gets and
+/// which can cover the Cloudflare challenge.
+fn dismiss_consent(cdp: &mut Cdp) {
+    let clicked = cdp
+        .eval(
+            // The selector contains `"#`, so this needs `r##`.
+            r##"(() => {
+                const btn = document.querySelector("#CybotCookiebotDialogBodyButtonDecline")
+                    || [...document.querySelectorAll("button")]
+                        .find((b) => (b.textContent || "").trim() === "Deny");
+                if (!btn) return false;
+                btn.click();
+                return true;
+            })()"##,
+        )
+        .ok()
+        .and_then(|v| v.get("value").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false);
+    if clicked {
+        note("consent dialog dismissed");
+    }
 }
 
 /// The cookies worth replaying against nexusmods.com.
@@ -329,13 +416,47 @@ fn wait_for<F>(cdp: &mut Cdp, limit: Duration, mut ready: F, what: &str) -> Resu
 where
     F: FnMut(&mut Cdp) -> Result<bool>,
 {
-    let deadline = Instant::now() + limit;
+    wait_described(cdp, limit, &mut ready, |_| String::new(), what)
+}
+
+/// [`wait_for`], but every heartbeat also reports what the browser actually
+/// shows. Waiting on a person for minutes with no output looks like a hang, and
+/// "still waiting" with no evidence is not enough to debug anything.
+fn wait_described<F, D>(cdp: &mut Cdp, limit: Duration, ready: &mut F, describe: D, what: &str) -> Result<()>
+where
+    F: FnMut(&mut Cdp) -> Result<bool>,
+    D: Fn(&mut Cdp) -> String,
+{
+    let started = Instant::now();
+    let deadline = started + limit;
+    let mut next_beat = started + HEARTBEAT;
+    // A browser that goes away is not a browser that is still thinking. Without
+    // this, a closed window looks exactly like a slow one and the command burns
+    // its whole timeout saying nothing.
+    let mut failures: u32 = 0;
     loop {
-        if ready(cdp).unwrap_or(false) {
-            return Ok(());
+        match ready(cdp) {
+            Ok(true) => return Ok(()),
+            Ok(false) => failures = 0,
+            Err(e) => {
+                failures += 1;
+                if failures >= 5 {
+                    return Err(Error::Network(format!(
+                        "lost contact with the browser while waiting for {what}: {e}. Leave the \
+                         window open until the command finishes."
+                    )));
+                }
+            }
         }
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        if now >= deadline {
             return Err(Error::Invalid(format!("gave up after {}s waiting for {what}", limit.as_secs())));
+        }
+        // Waiting on a person for minutes with no output looks like a hang.
+        if now >= next_beat {
+            let seen = describe(cdp);
+            note(&format!("still waiting for {what} ({}s so far){seen}", now.duration_since(started).as_secs()));
+            next_beat = now + HEARTBEAT;
         }
         std::thread::sleep(POLL);
     }

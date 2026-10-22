@@ -1009,16 +1009,21 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                 if done.delegated {
                     lines.push("the Windows build did the sign-in; Loom shares its library".into());
                 }
-                lines.push(if done.has_clearance {
-                    "Cloudflare clearance captured".to_owned()
-                } else {
-                    "no Cloudflare clearance: the downloads to www.nexusmods.com will be refused".to_owned()
-                });
                 lines.push(if done.live {
                     "verified: the session passes Cloudflare right now".to_owned()
                 } else {
-                    "warning: Cloudflare did not accept the session just now; try again".to_owned()
+                    "warning: Cloudflare did not accept the session just now. Downloads to \
+                     www.nexusmods.com may be refused — try again, or use a Premium API key \
+                     (`loom config set nexus_api_key <key>`)."
+                        .to_owned()
                 });
+                if !done.has_clearance {
+                    lines.push(
+                        "note: no cf_clearance cookie. That is normal here: Cloudflare only issues \
+                         one when it challenges, and it did not challenge this browser."
+                            .to_owned(),
+                    );
+                }
                 Out::new(&done, lines.join("\n"))
             }
             NexusCmd::Search { game, query, count } => {

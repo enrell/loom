@@ -63,16 +63,29 @@ impl Cdp {
         Err(Error::Network(format!("the browser never answered {method}")))
     }
 
-    /// Evaluates JavaScript in the page and returns the value.
+    /// Evaluates JavaScript in the page and returns the value the expression
+    /// produced (an object shaped like `{"type": …, "value": …}`).
     pub fn eval(&mut self, expr: &str) -> Result<Value> {
-        self.send(
+        // The envelope nests the evaluation twice: `result.result.value`. Hand
+        // back the inner one so callers just look for `value`.
+        let out = self.send(
             "Runtime.evaluate",
             json!({
                 "expression": expr,
                 "returnByValue": true,
                 "awaitPromise": true,
             }),
-        )
+        )?;
+        if let Some(details) = out.get("exceptionDetails") {
+            let why = details
+                .get("exception")
+                .and_then(|e| e.get("description"))
+                .or_else(|| details.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("the expression threw");
+            return Err(Error::Network(format!("{expr} did not run: {why}")));
+        }
+        Ok(out.get("result").cloned().unwrap_or(Value::Null))
     }
 
     /// Every cookie the browser currently holds.
