@@ -428,7 +428,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "loom_nexus_login",
-            description: "Sign in to Nexus Mods in a real browser and save the session, so downloads work without the desktop app. Opens a browser window: the user signs in there, then this returns the cookie names it captured and whether Cloudflare accepted the session. The user's real browser is not touched (a throwaway profile is used and deleted afterwards).",
+            description: "Sign in to Nexus Mods in a guest browser window and save the session, so downloads work. Opens Edge or Chrome: the user signs in there (saved passwords are not filled in, and their own browser is not touched). Returns the cookie names it captured and whether Cloudflare accepted the session. The window is closed and its profile deleted afterwards.",
             params: &[
                 ("timeout", "integer", "Seconds to wait for the user to sign in (default 360)", false),
                 ("browser", "string", "Browser executable to use instead of looking for Edge or Chrome", false),

@@ -23,9 +23,11 @@ type Res<T> = Result<T, String>;
 
 const NEXUS_HOME: &str = "https://www.nexusmods.com/games";
 
-/// True while the UI shows the embedded Nexus browser (login, browsing): the
-/// background session warmer must not touch the webview then.
+/// True while the UI shows the embedded Nexus browser. The background probe
+/// stays quiet then so it does not talk over the page the user is reading.
 static NEXUS_SHOWN: AtomicBool = AtomicBool::new(false);
+/// Logs the "session refused" line once per refusal, not every minute.
+static NEXUS_WARNED: AtomicBool = AtomicBool::new(false);
 
 struct App {
     home: PathBuf,
@@ -508,33 +510,6 @@ async fn browser_eval(window: Window, js: String) -> Res<()> {
 
 // ---------------------------------------------------------------- nexus session
 
-/// Merges every nexusmods.com cookie the embedded browser holds (www + users
-/// + api hosts; first value wins per name).
-fn grab_cookies(wv: &Webview) -> Res<Vec<(String, String)>> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    for url in ["https://www.nexusmods.com/", "https://users.nexusmods.com/", "https://api.nexusmods.com/"] {
-        for c in wv.cookies_for_url(Url::parse(url).map_err(s)?).map_err(s)? {
-            if !out.iter().any(|(n, _)| n == c.name()) {
-                out.push((c.name().to_owned(), c.value().to_owned()));
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Joins the cookie pairs into one `Cookie:` header value.
-fn cookie_header(cookies: &[(String, String)]) -> String {
-    cookies.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ")
-}
-
-/// The value of `name` inside a `Cookie:` header value.
-fn cookie_value(header: &str, name: &str) -> Option<String> {
-    header.split(';').map(str::trim).find_map(|piece| {
-        let (n, v) = piece.split_once('=')?;
-        n.eq_ignore_ascii_case(name).then(|| v.to_owned())
-    })
-}
-
 /// Checks what Nexus downloads will use (validating a saved key live).
 #[tauri::command]
 async fn nexus_status(app: State<'_, App>) -> Res<Value> {
@@ -542,48 +517,26 @@ async fn nexus_status(app: State<'_, App>) -> Res<Value> {
     blocking(move || json(Loom::open(&home).map_err(s)?.nexus_status().map_err(s)?)).await
 }
 
-/// Captures the signed-in session from the embedded Nexus browser into the
-/// library config: every nexusmods.com cookie (www + users + api) plus the
-/// browser's user agent. After this, downloads talk to the site by themselves.
+/// Signs in with a guest browser window and saves that session.
+///
+/// The embedded webview is not a Nexus account: the site hands it
+/// `nexusmods_session` while nobody is logged in. The user agent saved here
+/// is the guest window's, which is the one the cookies were issued to.
 #[tauri::command]
-async fn nexus_capture_session(window: Window, app: State<'_, App>, user_agent: String) -> Res<Value> {
-    let wv = nexus(&window).map_err(s)?;
-
-    let mut cookies = grab_cookies(&wv)?;
-    if !cookies.iter().any(|(n, _)| n == "nexusmods_session") {
-        return Err("not signed in yet — log in in the window above, then capture again".into());
-    }
-    // One visit to www so Cloudflare mints a clearance for this browser.
-    if !cookies.iter().any(|(n, _)| n == "cf_clearance") {
-        wv.navigate(Url::parse("https://www.nexusmods.com/").map_err(s)?).map_err(s)?;
-        for _ in 0..3 {
-            blocking(|| {
-                std::thread::sleep(Duration::from_secs(3));
-                Ok(())
-            })
-            .await?;
-            for (n, v) in grab_cookies(&wv)? {
-                if !cookies.iter().any(|(c, _)| *c == n) {
-                    cookies.push((n, v));
-                }
-            }
-            if cookies.iter().any(|(n, _)| n == "cf_clearance") {
-                break;
-            }
-        }
-    }
-
-    let header = cookie_header(&cookies);
-    let mut l = loom(&app)?;
-    l.config.nexus_cookies = Some(header);
-    l.config.nexus_user_agent = Some(user_agent);
-    l.save_config().map_err(s)?;
-    Ok(json!({
-        "cookies": cookies.len(),
-        "names": cookies.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(),
-        "has_session": true,
-        "has_cf": cookies.iter().any(|(n, _)| n == "cf_clearance"),
-    }))
+async fn nexus_login(app: State<'_, App>) -> Res<Value> {
+    let home = app.home.clone();
+    blocking(move || {
+        let mut l = Loom::open(&home).map_err(s)?;
+        let done = l.nexus_login(&loom_core::nexus::login::Options::default()).map_err(s)?;
+        Ok(json!({
+            "cookies": done.names.len(),
+            "names": done.names,
+            "has_session": true,
+            "has_cf": done.has_clearance,
+            "live": done.live,
+        }))
+    })
+    .await
 }
 
 /// Forgets the captured browser session.
@@ -595,74 +548,31 @@ async fn nexus_session_clear(app: State<'_, App>) -> Res<()> {
     l.save_config().map_err(s)
 }
 
-/// Visits www in the embedded browser so Cloudflare mints a fresh clearance,
-/// then saves the full cookie set. `changed` tells whether a new clearance was
-/// minted; when it was not, the saved one is either still valid or the site
-/// did not challenge this visit.
-async fn refresh_session(window: &Window, home: PathBuf) -> Res<Value> {
-    let wv = nexus(window).map_err(s)?;
-    let old = Loom::open(&home)
-        .ok()
-        .and_then(|l| l.config.nexus_cookies)
-        .and_then(|c| cookie_value(&c, "cf_clearance"));
-
-    let shown = NEXUS_SHOWN.load(Ordering::Relaxed);
-    if !shown {
-        // A 1x1 sliver in the window's top-left corner: enough for the page to
-        // run Cloudflare's challenge without covering the UI.
-        wv.set_position(LogicalPosition::new(0.0, 0.0)).map_err(s)?;
-        wv.set_size(LogicalSize::new(1.0, 1.0)).map_err(s)?;
-        wv.show().map_err(s)?;
-    }
-    let work = async {
-        wv.navigate(Url::parse("https://www.nexusmods.com/games").map_err(s)?).map_err(s)?;
-        let mut cookies = grab_cookies(&wv)?;
-        let mut minted = false;
-        for _ in 0..8 {
-            blocking(|| {
-                std::thread::sleep(Duration::from_secs(3));
-                Ok(())
-            })
-            .await?;
-            cookies = grab_cookies(&wv)?;
-            let now = cookie_value(&cookie_header(&cookies), "cf_clearance");
-            if now.is_some() && now.as_deref() != old.as_deref() {
-                minted = true;
-                break;
-            }
-        }
-        if !cookies.iter().any(|(n, _)| n == "nexusmods_session") {
-            return Err("not signed in yet — sign in in Settings → Nexus Mods, then try again".into());
-        }
-        if !cookies.iter().any(|(n, _)| n == "cf_clearance") {
-            return Err("Cloudflare did not mint a clearance — open Settings → Nexus Mods, load the site visibly and try again".into());
-        }
-        let header = cookie_header(&cookies);
-        let mut l = Loom::open(&home).map_err(s)?;
-        if l.config.nexus_cookies.as_deref() != Some(header.as_str()) {
-            l.config.nexus_cookies = Some(header);
-            l.save_config().map_err(s)?;
-        }
+/// Asks Cloudflare whether the saved session still works. Does not read the
+/// embedded webview and does not rewrite the cookies: that webview is a
+/// different browser from the one that signed in.
+#[tauri::command]
+async fn nexus_session_refresh(app: State<'_, App>) -> Res<Value> {
+    let home = app.home.clone();
+    blocking(move || {
+        let l = Loom::open(&home).map_err(s)?;
+        let cookies = l.config.nexus_cookies.as_deref().unwrap_or("");
+        let has_cf = cookies.split(';').any(|p| p.trim().starts_with("cf_clearance="));
+        let has_session = l.config.nexus_cookies.is_some() && l.config.nexus_user_agent.is_some();
+        let live = has_session && l.nexus_probe();
         Ok(json!({
-            "cookies": cookies.len(),
-            "names": cookies.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(),
-            "has_session": true,
-            "has_cf": true,
-            "changed": minted,
+            "has_session": has_session,
+            "has_cf": has_cf,
+            "live": live,
+            "changed": false,
         }))
-    };
-    let result = work.await;
-    if !shown {
-        let _ = wv.hide();
-    }
-    result
+    })
+    .await
 }
 
-/// The background session warmer: probes the saved session over plain HTTP
-/// every minute and, when Cloudflare starts refusing it (stale clearance),
-/// mints a fresh one in the embedded browser and re-saves the cookie set.
-/// Skipped while the user is actively using the browser overlay.
-async fn warm_tick(window: &Window, home: &std::path::Path) {
+/// Probes the saved session once a minute. A refusal is logged once; signing
+/// in again is what replaces the cookies. Skipped while the Nexus page is showing.
+async fn warm_tick(home: &std::path::Path) {
     if NEXUS_SHOWN.load(Ordering::Relaxed) {
         return;
     }
@@ -671,31 +581,19 @@ async fn warm_tick(window: &Window, home: &std::path::Path) {
         .await
         .unwrap_or(false);
     if warm {
+        NEXUS_WARNED.store(false, Ordering::Relaxed);
         return;
     }
-    eprintln!("nexus-warm: Cloudflare stopped accepting the saved session, refreshing");
-    match refresh_session(window, home.to_owned()).await {
-        Ok(v) => eprintln!("nexus-warm: refreshed {v}"),
-        Err(e) => eprintln!("nexus-warm: refresh failed: {e}"),
+    if !NEXUS_WARNED.swap(true, Ordering::Relaxed) {
+        eprintln!("nexus-warm: Cloudflare is refusing the saved session; sign in again in Settings");
     }
 }
 
-/// Refreshes the captured session on demand (Settings → refresh button).
-#[tauri::command]
-async fn nexus_session_refresh(window: Window, app: State<'_, App>) -> Res<Value> {
-    refresh_session(&window, app.home.clone()).await
-}
-
-/// Keeps the saved `nexus_user_agent` current: the UI webview and the Nexus
-/// browser share one WebView2 engine, and `cf_clearance` is bound to the user
-/// agent, so a runtime update must update both together.
+/// Kept so older UI builds do not error. The saved user agent belongs to the
+/// browser that signed in; the app webview must not replace it.
 #[tauri::command]
 async fn ua_ping(app: State<'_, App>, user_agent: String) -> Res<()> {
-    let mut l = loom(&app)?;
-    if l.config.nexus_user_agent.as_deref() != Some(user_agent.as_str()) {
-        l.config.nexus_user_agent = Some(user_agent);
-        l.save_config().map_err(s)?;
-    }
+    let _ = (app, user_agent);
     Ok(())
 }
 
@@ -751,11 +649,10 @@ fn main() {
             // agent- and CLI-driven downloads never need a manual re-capture.
             let warm_home = app.state::<App>().home.clone();
             if Loom::open(&warm_home).map(|l| l.config.nexus_cookies.is_some()).unwrap_or(false) {
-                let win = window.clone();
                 tauri::async_runtime::spawn(async move {
                     let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_secs(30))).await;
                     loop {
-                        warm_tick(&win, &warm_home).await;
+                        warm_tick(&warm_home).await;
                         let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_secs(60))).await;
                     }
                 });
@@ -808,7 +705,7 @@ fn main() {
             browser_navigate,
             browser_eval,
             nexus_status,
-            nexus_capture_session,
+            nexus_login,
             nexus_session_clear,
             nexus_session_refresh,
             ua_ping,

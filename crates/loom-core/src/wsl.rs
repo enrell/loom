@@ -8,7 +8,14 @@
 use std::path::{Path, PathBuf};
 
 /// Whether this program runs inside a WSL distribution.
+///
+/// A Windows build does not, even when WSL started it. WSL copies
+/// `WSL_DISTRO_NAME` into that process, and treating the copy as WSL makes
+/// `loom nexus login` launch another `loom.exe`, which does the same.
 pub fn inside() -> bool {
+    if cfg!(windows) {
+        return false;
+    }
     if std::env::var_os("WSL_DISTRO_NAME").is_some() {
         return true;
     }
@@ -53,6 +60,12 @@ fn drive_prefix(text: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_build_is_never_inside_wsl() {
+        assert!(!inside(), "WSL_DISTRO_NAME is inherited by a Windows process WSL starts");
+    }
 
     #[test]
     fn windows_paths_become_mounted_drives() {

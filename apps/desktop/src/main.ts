@@ -49,9 +49,6 @@ async function enableFileDrop(): Promise<void> {
 async function boot(): Promise<void> {
   mount(document.getElementById("app")!);
 
-  // Keeps the saved Nexus user agent current: cf_clearance is bound to it.
-  api.uaPing(navigator.userAgent).catch(() => {});
-
   // nxm:// links: from Windows (second instance) or clicked inside the
   // embedded Nexus browser.
   await listen<string>("nxm", (e) => { toast("Download started"); startNxm(e.payload); });

@@ -9,6 +9,8 @@
 //! unsolicited events (navigation, console, network), so [`Cdp::send`] reads
 //! past anything that does not carry the id it is waiting for.
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 use serde_json::{Value, json};
 use tungstenite::stream::MaybeTlsStream;
@@ -24,6 +26,14 @@ type Socket = WebSocket<MaybeTlsStream<std::net::TcpStream>>;
 pub struct Cdp {
     sock: Socket,
     next_id: u64,
+    /// Events the browser pushed while waiting for a reply. They are the only
+    /// way to see *what the page did* without asking it.
+    events: Vec<Value>,
+    /// What each request was, by id. A response event does not say whether a
+    /// request was a GET or a POST, and the difference is the whole point here:
+    /// loading the sign-in page and submitting it are both a 200 on the same
+    /// URL, and only the second one signs anyone in.
+    requests: HashMap<String, (String, String)>,
 }
 
 impl Cdp {
@@ -37,7 +47,7 @@ impl Cdp {
             let _ = tcp.set_read_timeout(Some(std::time::Duration::from_secs(30)));
             let _ = tcp.set_write_timeout(Some(std::time::Duration::from_secs(30)));
         }
-        Ok(Self { sock, next_id: 0 })
+        Ok(Self { sock, next_id: 0, events: Vec::new(), requests: HashMap::new() })
     }
 
     /// Calls a CDP method and returns its result.
@@ -52,6 +62,11 @@ impl Cdp {
             let msg = self.read()?;
             let Some(reply) = msg.as_object() else { continue };
             if reply.get("id").and_then(Value::as_u64) != Some(id) {
+                // Not our answer: keep it, the caller may be watching for it.
+                if reply.contains_key("method") {
+                    self.remember_request(&msg);
+                    self.events.push(msg);
+                }
                 continue;
             }
             if let Some(err) = reply.get("error") {
@@ -61,6 +76,37 @@ impl Cdp {
             return Ok(reply.get("result").cloned().unwrap_or(Value::Null));
         }
         Err(Error::Network(format!("the browser never answered {method}")))
+    }
+
+    /// Takes everything the browser pushed since the last call.
+    pub fn take_events(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// The method and url of the request a response belongs to. A response
+    /// event alone does not say whether it was a GET or a POST — and that is
+    /// the difference between opening the sign-in page and signing in.
+    pub fn request_of(&self, response: &Value) -> Option<(String, String)> {
+        let id = response.pointer("/params/requestId")?.as_str()?;
+        self.requests.get(id).cloned()
+    }
+
+    fn remember_request(&mut self, event: &Value) {
+        if event.get("method").and_then(Value::as_str) != Some("Network.requestWillBeSent") {
+            return;
+        }
+        let (Some(id), Some(method), Some(url)) = (
+            event.pointer("/params/requestId").and_then(Value::as_str),
+            event.pointer("/params/request/method").and_then(Value::as_str),
+            event.pointer("/params/request/url").and_then(Value::as_str),
+        ) else {
+            return;
+        };
+        // A long page load would otherwise keep every request alive forever.
+        if self.requests.len() > 512 {
+            self.requests.clear();
+        }
+        self.requests.insert(id.to_owned(), (method.to_owned(), url.to_owned()));
     }
 
     /// Evaluates JavaScript in the page and returns the value the expression

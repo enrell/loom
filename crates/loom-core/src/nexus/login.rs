@@ -1,9 +1,9 @@
-//! Signing in to Nexus Mods from the command line.
+//! Signing in to Nexus Mods from a real browser.
 //!
-//! The desktop app captures the session from its own WebView2, which needs the
-//! GUI. This is the same thing without it: launch a real browser on a throwaway
-//! profile, let the user sign in, then read the cookies over the DevTools
-//! protocol.
+//! The CLI, the desktop app and the MCP server all use this. Launch Edge (or
+//! Chrome) as a guest, let the user sign in, then read the cookies over the
+//! DevTools protocol. A guest window is required: a normal throwaway profile
+//! on this kind of PC imports the Windows account's Nexus session by itself.
 //!
 //! A real browser is what makes this dependable: Cloudflare mints
 //! `cf_clearance` during an ordinary page load, and the embedded webview often
@@ -18,12 +18,14 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::cdp::{Cdp, Cookie};
 use crate::error::{Error, Result};
 
 const SIGN_IN: &str = "https://users.nexusmods.com/auth/sign_in";
+/// Where the account page answers "is anybody actually signed in".
+const ACCOUNT_PAGE: &str = "https://users.nexusmods.com/account/security";
 /// Loading a real page on `www` is what makes Cloudflare issue the clearance.
 const CLEARANCE_PAGE: &str = "https://www.nexusmods.com/games";
 const POLL: Duration = Duration::from_secs(2);
@@ -92,7 +94,10 @@ pub fn capture(opts: &Options) -> Result<Session> {
 
     let profile = std::env::temp_dir().join(format!("loom-login-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&profile);
-    std::fs::create_dir_all(&profile).map_err(|e| Error::Network(format!("could not make a browser profile: {e}")))?;
+    if let Err(e) = prepare_profile(&profile) {
+        let _ = std::fs::remove_dir_all(&profile);
+        return Err(e);
+    }
 
     let port = free_port()?;
     let mut browser = Browser::launch(&exe, &profile, port)?;
@@ -162,13 +167,107 @@ fn from_wsl(opts: &Options) -> Result<Session> {
 }
 
 /// Where Loom is installed on Windows, for the WSL hand-off.
+///
+/// WSL does not set `LOCALAPPDATA`. Ask `cmd.exe` for it, then look at the
+/// same path under `/mnt/<drive>`, which is what this process can execute.
 fn windows_loom() -> Option<PathBuf> {
-    let local = std::env::var_os("LOCALAPPDATA")?;
-    let exe = PathBuf::from(local).join("Programs").join("Loom").join("loom.exe");
-    exe.is_file().then_some(exe)
+    let mut locals = Vec::new();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        locals.push(PathBuf::from(local));
+    }
+    if crate::wsl::inside()
+        && let Some(local) = windows_local_app_data()
+    {
+        locals.push(local);
+    }
+    for local in locals {
+        let exe = local.join("Programs").join("Loom").join("loom.exe");
+        if exe.is_file() {
+            return Some(exe);
+        }
+        let mounted = crate::wsl::to_linux(&exe);
+        if mounted != exe && mounted.is_file() {
+            return Some(mounted);
+        }
+    }
+    None
+}
+
+/// `C:\Users\<name>\AppData\Local`, from the Windows side.
+fn windows_local_app_data() -> Option<PathBuf> {
+    let out = Command::new("cmd.exe").args(["/d", "/c", "echo %LOCALAPPDATA%"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    let path = text.lines().next()?.trim().trim_end_matches('\r');
+    if path.is_empty() || path.contains('%') {
+        return None;
+    }
+    Some(PathBuf::from(path))
 }
 
 // ---------------------------------------------------------------- the browser
+
+/// Skips Edge's first-run import.
+///
+/// A new `--user-data-dir` is not a clean room. Unless a policy says
+/// otherwise, Edge imports cookies from the default browser on first launch
+/// (`ImportCookies`), and a Windows account can sign that profile in and sync
+/// it. `--no-first-run` does not stop either one, which is how a throwaway
+/// window shows up already on the user's Nexus account. The sentinel is
+/// Chromium's "first run already happened"; the preferences tell Edge the
+/// welcome flow was seen and that nothing should be imported. Sync is also
+/// disabled on the command line.
+fn prepare_profile(profile: &Path) -> Result<()> {
+    let default_dir = profile.join("Default");
+    std::fs::create_dir_all(&default_dir)
+        .map_err(|e| Error::Network(format!("could not prepare the browser profile: {e}")))?;
+    for (path, body) in [
+        (profile.join("First Run"), ""),
+        (profile.join("Local State"), PROFILE_LOCAL_STATE),
+        (profile.join("initial_preferences"), PROFILE_INITIAL_PREFERENCES),
+        (default_dir.join("Preferences"), PROFILE_PREFERENCES),
+    ] {
+        std::fs::write(&path, body)
+            .map_err(|e| Error::Network(format!("could not prepare the browser profile: {e}")))?;
+    }
+    Ok(())
+}
+
+const PROFILE_LOCAL_STATE: &str = r#"{
+  "fre": { "has_user_seen_fre": true },
+  "browser": { "has_seen_welcome_page": true }
+}
+"#;
+
+const PROFILE_INITIAL_PREFERENCES: &str = r#"{
+  "distribution": {
+    "skip_first_run_ui": true,
+    "import_bookmarks": false,
+    "import_history": false,
+    "import_home_page": false,
+    "import_search_engine": false,
+    "import_autofill_form_data": false,
+    "import_saved_passwords": false,
+    "import_cookies": false,
+    "suppress_first_run_default_browser_prompt": true,
+    "make_chrome_default_for_user": false
+  },
+  "sync_promo": { "show_on_first_run_allowed": false }
+}
+"#;
+
+const PROFILE_PREFERENCES: &str = r#"{
+  "browser": { "has_seen_welcome_page": true },
+  "fre": { "has_user_seen_fre": true },
+  "credentials_enable_service": false,
+  "credentials_enable_autosignin": false,
+  "profile": { "password_manager_enabled": false },
+  "signin": { "allowed": false },
+  "sync": { "requested": false }
+}
+"#;
 
 /// A running browser, killed when this value drops.
 struct Browser(Child);
@@ -178,8 +277,15 @@ impl Browser {
         let child = Command::new(exe)
             .arg(format!("--user-data-dir={}", profile.display()))
             .arg(format!("--remote-debugging-port={port}"))
-            .args(["--no-first-run", "--no-default-browser-check"])
-            .args(["--disable-features=msEdgeWelcomePage,msEdgeFirstRunExperience"])
+            .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--guest"])
+            // One flag: a second `--disable-features` replaces the first.
+            // Implicit sign-in is how a Windows account walks into a new profile.
+            // `--guest` is what stops the rest: Edge will import cookies and
+            // autosubmit a saved password into a profile that has never been
+            // opened, and the first-run sentinel does not stop it. A guest
+            // window has no vault and no import. The cookies we read live only
+            // as long as this window does.
+            .arg("--disable-features=msEdgeWelcomePage,msEdgeFirstRunExperience,msImplicitSignin,ImplicitSignin")
             .args(["--window-size=1440,900", "--window-position=40,40"])
             .arg("about:blank")
             .stdin(Stdio::null())
@@ -253,10 +359,39 @@ fn capture_with(browser: &mut Browser, port: u16, opts: &Options) -> Result<Sess
     // Nothing on a sign-in page should reach the disk.
     cdp.send("Browser.setDownloadBehavior", json!({ "behavior": "deny" }))?;
 
-    note("a browser window opened on a throwaway profile; your own browser is untouched");
+    note("a guest window opened; your own browser is untouched, and saved passwords are not filled in");
     cdp.send("Page.navigate", json!({ "url": SIGN_IN }))?;
-    note(&format!("sign in at {SIGN_IN} in that window (waiting up to {}s)", opts.timeout.as_secs()));
+    // Wait for the form to render before saying anything: telling someone to
+    // type into a window that has not drawn its inputs yet helps nobody.
+    let _ = wait_for(&mut cdp, Duration::from_secs(30), |cdp| Ok(form_ready(cdp)), "the sign-in form to load");
+    note(&format!(
+        "sign in at {SIGN_IN} in that window (waiting up to {}s); there is nothing to click here \
+         afterwards, the session is captured on its own",
+        opts.timeout.as_secs()
+    ));
     wait_described(&mut cdp, opts.timeout, &mut signed_in, where_it_is, "you to sign in on nexusmods.com")?;
+
+    // The form is only a hint. Edge can carry an account into a fresh profile
+    // by itself, and the site hands a session cookie to anonymous visitors, so
+    // "something looked like a sign-in" is not the same as an account. The
+    // account page is where that question is actually answered.
+    cdp.send("Page.navigate", json!({ "url": ACCOUNT_PAGE }))?;
+    match wait_for(
+        &mut cdp,
+        Duration::from_secs(30),
+        |cdp| Ok(account_signed_in(cdp)),
+        "the account page to confirm the sign-in",
+    ) {
+        Ok(()) => {}
+        // The window going away is not "you are not signed in".
+        Err(e @ Error::Network(_)) => return Err(e),
+        Err(_) => {
+            let seen = where_it_is(&mut cdp);
+            return Err(Error::Invalid(format!(
+                "the browser is not signed in to Nexus Mods — sign in in that window and try again{seen}"
+            )));
+        }
+    }
     note("signed in");
 
     // Cloudflare only hands out `cf_clearance` when it challenges, and a real
@@ -314,11 +449,37 @@ fn where_it_is(cdp: &mut Cdp) -> String {
 
 /// Whether the browser is really signed in.
 ///
-/// `nexusmods_session` alone proves nothing: the site hands one to anonymous
-/// visitors too, so waiting for it alone sails straight past a login that never
-/// happened. Signing in also takes the user off `/auth/`, so the two together
-/// mean an account is really attached to this profile.
+/// Two signals, either is enough to *go and check*. Neither one saves a
+/// session; the account page does that.
+///
+/// * a `POST` to `/auth/sign_in` came back as a redirect — a wrong password is
+///   a 200 with the form redrawn, and loading the page is a GET; and
+/// * the page left `/auth/` on a nexusmods.com host, with a session cookie.
+///
+/// The cookie alone proves nothing: the site hands one to anonymous visitors.
 fn signed_in(cdp: &mut Cdp) -> Result<bool> {
+    let events = cdp.take_events();
+    log_responses(cdp, &events);
+    // The sign-in is the form being *posted* and the site redirecting. Loading
+    // the page is a GET that is also a 200 on the same URL.
+    let posted_ok = events.iter().any(|e| {
+        if e.get("method").and_then(Value::as_str) != Some("Network.responseReceived") {
+            return false;
+        }
+        let status = e.pointer("/params/response/status").and_then(Value::as_u64).unwrap_or(0);
+        // The page POSTs this same URL while it loads, and a wrong password
+        // redraws the form. Both come back 200. Success is the redirect.
+        if !(300..400).contains(&status) {
+            return false;
+        }
+        let Some((method, url)) = cdp.request_of(e) else { return false };
+        is_sign_in_post(&method, &url)
+    });
+    if posted_ok && cdp.cookies()?.iter().any(|c| c.name == "nexusmods_session") {
+        note("the site accepted a sign-in; checking the account page");
+        return Ok(true);
+    }
+
     if !cdp.cookies()?.iter().any(|c| c.name == "nexusmods_session") {
         return Ok(false);
     }
@@ -331,9 +492,93 @@ fn signed_in(cdp: &mut Cdp) -> Result<bool> {
         .and_then(|s| s.split_once('\n').map(|(h, p)| (h.to_owned(), p.to_owned())))
         .unwrap_or_default();
     let on_nexus = host.eq_ignore_ascii_case("nexusmods.com") || host.to_ascii_lowercase().ends_with(".nexusmods.com");
-    Ok(on_nexus && !path.contains("sign_in") && !path.contains("register"))
+    let signed_in = on_nexus && !path.contains("sign_in") && !path.contains("register");
+    if signed_in {
+        note("the page left the sign-in form; checking the account page");
+    }
+    Ok(signed_in)
 }
 
+/// The form posts to `/auth/sign_in`. Loading that page is a GET of the same
+/// URL, and the page also talks to other `/auth/` and `/login` paths, so the
+/// method and the path both have to match.
+fn is_sign_in_post(method: &str, url: &str) -> bool {
+    if !method.eq_ignore_ascii_case("POST") {
+        return false;
+    }
+    let Some((host, path)) = url_host_path(url) else { return false };
+    host.eq_ignore_ascii_case("users.nexusmods.com") && path.eq_ignore_ascii_case("auth/sign_in")
+}
+
+/// Host and path of an absolute URL, without userinfo, port, query or fragment.
+fn url_host_path(url: &str) -> Option<(&str, &str)> {
+    let rest = url.split_once("://")?.1;
+    let (hostport, pathq) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = hostport.rsplit_once('@').map_or(hostport, |(_, host)| host);
+    let host = host.split_once(':').map_or(host, |(host, _)| host);
+    let path = pathq.split(['?', '#']).next().unwrap_or("");
+    Some((host, path.trim_end_matches('/')))
+}
+
+/// Whether a URL is worth printing while working out which request is the
+/// sign-in. Wider than [`is_sign_in_post`] on purpose.
+fn looks_like_auth_url(url: &str) -> bool {
+    let u = url.to_ascii_lowercase();
+    u.contains("sign_in") || u.contains("signin") || u.contains("/auth/") || u.contains("/login")
+}
+
+/// `LOOM_LOG_NETWORK=1` prints the responses that look like a sign-in, which
+/// is how the flow was worked out in the first place.
+fn log_responses(cdp: &Cdp, events: &[Value]) {
+    if std::env::var_os("LOOM_LOG_NETWORK").is_none() {
+        return;
+    }
+    for e in events {
+        if e.get("method").and_then(Value::as_str) != Some("Network.responseReceived") {
+            continue;
+        }
+        let status = e.pointer("/params/response/status").and_then(Value::as_u64);
+        let url = e.pointer("/params/response/url").and_then(Value::as_str);
+        let (Some(status), Some(url)) = (status, url) else { continue };
+        let method = cdp.request_of(e).map_or_else(|| "?".into(), |(m, _)| m);
+        // The query can carry a token. The path is enough to see which call it was.
+        let path = url.split(['?', '#']).next().unwrap_or(url);
+        if method.eq_ignore_ascii_case("POST") || looks_like_auth_url(url) {
+            eprintln!("loom: sign-in request -> {method} {status} {path}");
+        }
+    }
+}
+
+/// Whether the sign-in form is on the page, so there is something to type into.
+fn form_ready(cdp: &mut Cdp) -> bool {
+    cdp.eval("!!document.querySelector('input[type=password]') && document.querySelectorAll('input').length >= 2")
+        .ok()
+        .and_then(|v| v.get("value").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// Whether the account page shows an account rather than a sign-in form. This
+/// is the only check that cannot be fooled by the session cookie the site
+/// hands to everybody.
+fn account_signed_in(cdp: &mut Cdp) -> bool {
+    // Anonymous visitors are 302'd to `/auth/sign_in` and never stay on
+    // `/account`. The security page has its own password fields (to change
+    // it), so "a password input exists" cannot mean "not signed in". The
+    // sign-in form's id is what distinguishes a page that only looked like
+    // it for a moment mid-redirect.
+    cdp.eval(
+        r##"(() => {
+            const host = (location.hostname || "").toLowerCase();
+            const path = (location.pathname || "").toLowerCase();
+            if (host !== "users.nexusmods.com" || !path.startsWith("/account")) return false;
+            if (document.readyState !== "complete") return false;
+            return !document.querySelector("#new_user, form[action*='sign_in']");
+        })()"##,
+    )
+    .ok()
+    .and_then(|v| v.get("value").and_then(Value::as_bool))
+    .unwrap_or(false)
+}
 /// The page's title, or None when it cannot be read.
 fn page_title(cdp: &mut Cdp) -> Option<String> {
     cdp.eval("document.title").ok().and_then(|v| v.get("value").and_then(|v| v.as_str()).map(str::to_owned))
@@ -548,6 +793,39 @@ mod tests {
         .unwrap();
         assert!(report.contains("cf_clearance"));
         assert!(!report.contains("secret-value"), "cookie values must never be reported");
+    }
+
+    #[test]
+    fn the_sign_in_post_is_the_form_and_nothing_else() {
+        assert!(is_sign_in_post("POST", "https://users.nexusmods.com/auth/sign_in"));
+        assert!(is_sign_in_post("post", "https://USERS.NEXUSMODS.COM/auth/sign_in/?return=1"));
+        assert!(is_sign_in_post("POST", "https://user:secret@users.nexusmods.com:443/auth/sign_in"));
+        assert!(
+            !is_sign_in_post("GET", "https://users.nexusmods.com/auth/sign_in"),
+            "loading the page is not signing in"
+        );
+        assert!(!is_sign_in_post("POST", "https://users.nexusmods.com/auth/password/new"));
+        assert!(!is_sign_in_post("POST", "https://users.nexusmods.com/auth/sign_in/extra"));
+        assert!(!is_sign_in_post("POST", "https://api.nexusmods.com/auth/sign_in"));
+        assert!(!is_sign_in_post("POST", "https://users.nexusmods.com.evil.com/auth/sign_in"));
+        assert!(!is_sign_in_post("POST", "https://example.com/login"));
+    }
+
+    #[test]
+    fn a_fresh_profile_is_marked_past_first_run() {
+        let dir = tempfile::tempdir().unwrap();
+        prepare_profile(dir.path()).unwrap();
+        assert!(dir.path().join("First Run").is_file(), "the sentinel is what skips Chromium's first run");
+        let state = std::fs::read_to_string(dir.path().join("Local State")).unwrap();
+        assert!(state.contains("has_user_seen_fre"));
+        let initial = std::fs::read_to_string(dir.path().join("initial_preferences")).unwrap();
+        assert!(initial.contains("\"import_saved_passwords\": false"));
+        assert!(initial.contains("\"import_cookies\": false"));
+        assert!(initial.contains("\"skip_first_run_ui\": true"));
+        let prefs = std::fs::read_to_string(dir.path().join("Default").join("Preferences")).unwrap();
+        assert!(prefs.contains("\"password_manager_enabled\": false"));
+        assert!(prefs.contains("\"credentials_enable_autosignin\": false"));
+        assert!(prefs.contains("\"allowed\": false"), "the profile must not sign in to the browser");
     }
 
     #[test]
