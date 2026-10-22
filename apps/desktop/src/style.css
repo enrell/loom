@@ -190,7 +190,29 @@ kbd { font-family: var(--mono); font-size: 10.5px; color: var(--text-3); border:
 
 /* mods page: conflict triage, batch actions and a richer detail panel */
 .mods-page { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-.mods-page .toolbar .search { width: 320px; }
+.mods-page .toolbar { flex-wrap: wrap; }
+.mods-page .toolbar .search { flex: 1 1 220px; width: auto; min-width: 190px; max-width: 420px; }
+.btn.on { background: var(--accent-soft); color: var(--accent); box-shadow: none; }
+.btn.on:hover { background: rgba(227, 165, 72, 0.2); }
+.btn[hidden] { display: none; }
+.btn .fcount { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: var(--accent-ink); font-size: 10.5px; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; }
+.btn .fcount:empty { display: none; }
+.mods-tabs { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 16px 8px 24px; border-bottom: 1px solid var(--line); }
+.mods-filters { flex: none; display: grid; gap: 6px; padding: 10px 24px 12px; border-bottom: 1px solid var(--line); background: var(--bg-side); }
+.mods-filters[hidden] { display: none; }
+.mods-filters .frow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 26px; }
+.mods-filters .flabel { flex: none; width: 56px; color: var(--text-3); font-size: 10.5px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }
+.mods-filters .flabel-gap { width: auto; margin-left: 14px; }
+.fchip { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border-radius: var(--r-sm); box-shadow: inset 0 0 0 1px var(--line-2); color: var(--text-2); font-size: 12px; cursor: pointer; user-select: none; }
+.fchip:hover { background: var(--hover); color: var(--text); }
+.fchip.on { background: var(--accent-soft); box-shadow: inset 0 0 0 1px rgba(227, 165, 72, 0.45); color: var(--accent); }
+.mods-filters .fnum { width: 64px; height: 26px; padding: 0 7px; font-size: 12px; }
+.mods-filters select.input { height: 26px; font-size: 12px; }
+.mods-filters .btn.sm { height: 26px; }
+.facts.query-help { margin: 0; grid-template-columns: 176px 1fr; row-gap: 8px; }
+.facts.query-help dt { color: var(--text-2); }
+.facts.query-help dt code { white-space: nowrap; }
+.query-help code, .modal code { font-family: var(--mono); font-size: 12px; color: var(--text); }
 .split.mods-split { grid-template-columns: minmax(0, 1fr) 372px; }
 .mods-health { flex: none; display: flex; align-items: center; gap: 18px; padding: 7px 24px; border-bottom: 1px solid var(--line); background: var(--bg-side); }
 .mods-health:empty { display: none; }

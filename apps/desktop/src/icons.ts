@@ -22,9 +22,11 @@ import disc from "@tabler/icons/outline/disc.svg?raw";
 import download from "@tabler/icons/outline/download.svg?raw";
 import externalLink from "@tabler/icons/outline/external-link.svg?raw";
 import fileZip from "@tabler/icons/outline/file-zip.svg?raw";
+import filter from "@tabler/icons/outline/filter.svg?raw";
 import folder from "@tabler/icons/outline/folder.svg?raw";
 import folderSearch from "@tabler/icons/outline/folder-search.svg?raw";
 import gripVertical from "@tabler/icons/outline/grip-vertical.svg?raw";
+import helpCircle from "@tabler/icons/outline/help-circle.svg?raw";
 import home from "@tabler/icons/outline/home.svg?raw";
 import infoCircle from "@tabler/icons/outline/info-circle.svg?raw";
 import key from "@tabler/icons/outline/key.svg?raw";
@@ -59,8 +61,8 @@ const RAW = {
   "alert-circle": alertCircle, "alert-triangle": alertTriangle, "arrow-bar-to-down": arrowBarToDown, "arrow-bar-to-up": arrowBarToUp,
   "arrow-left": arrowLeft, "arrow-right": arrowRight, "arrows-exchange": arrowsExchange, "arrows-sort": arrowsSort, box, calendar, check,
   "chevron-down": chevronDown, "chevron-right": chevronRight, "circle-check": circleCheck, "circle-check-filled": circleCheckFilled, clock,
-  "cloud-download": cloudDownload, copy, gamepad: deviceGamepad, disc, download, "external-link": externalLink, "file-zip": fileZip, folder,
-  "folder-search": folderSearch, grip: gripVertical, home, info: infoCircle, key, link, "list-numbers": listNumbers, loader, lock, login,
+  "cloud-download": cloudDownload, copy, gamepad: deviceGamepad, disc, download, "external-link": externalLink, "file-zip": fileZip, filter, folder,
+  "folder-search": folderSearch, grip: gripVertical, "help-circle": helpCircle, home, info: infoCircle, key, link, "list-numbers": listNumbers, loader, lock, login,
   packages, play: playerPlay, plug, plus, puzzle, refresh, robot, search, selector, settings, stethoscope, tag, terminal, "thumb-up": thumbUp,
   tool, trash, user, wand, world, "world-search": worldSearch, x,
 } as const;

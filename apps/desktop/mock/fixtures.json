@@ -179,7 +179,7 @@
    "files": 318,
    "bytes": 41200000,
    "meta": {
-    "installed": 1792114311,
+    "installed": 1792454400,
     "version": "4.3.3a",
     "nexus": {
      "game": "skyrimspecialedition",
@@ -197,7 +197,7 @@
    "files": 1240,
    "bytes": 132000000,
    "meta": {
-    "installed": 1792114311,
+    "installed": 1791936000,
     "version": "2.08",
     "nexus": {
      "game": "skyrimspecialedition",
@@ -215,7 +215,7 @@
    "files": 268,
    "bytes": 12400000,
    "meta": {
-    "installed": 1792114311,
+    "installed": 1790899200,
     "version": "5.2 SE",
     "nexus": {
      "game": "skyrimspecialedition",
@@ -233,7 +233,7 @@
    "files": 12,
    "bytes": 2100000,
    "meta": {
-    "installed": 1792114311,
+    "installed": 1792540800,
     "version": "1.1",
     "generated_by": "xTranslator",
     "patches": "Immersive Armors",
@@ -248,7 +248,7 @@
    "files": 850,
    "bytes": 98000000,
    "meta": {
-    "installed": 1792114311,
+    "installed": 1788220800,
     "version": "8.1",
     "nexus": {
      "game": "skyrimspecialedition",
@@ -266,7 +266,7 @@
    "files": 3,
    "bytes": 3100000,
    "meta": {
-    "installed": 1792114311,
+    "installed": 1764547200,
     "version": "1.2",
     "nexus": {
      "game": "skyrimspecialedition",
@@ -291,9 +291,22 @@
      "mod_id": 1187,
      "file_id": 27419
     },
-    "installed": 1792114311
+    "installed": 1759276800
    },
    "missing": false
+  },
+  {
+   "name": "Nordic Music Overhaul",
+   "priority": 7,
+   "enabled": false,
+   "files": 64,
+   "bytes": 8400000,
+   "meta": {
+    "version": "1.4",
+    "source": "C:\\Users\\you\\Downloads\\Nordic Music Overhaul.7z",
+    "installed": 1780272000
+   },
+   "missing": true
   }
  ],
  "conflicts": [
