@@ -1225,6 +1225,17 @@
    "install": "npm install -g @minimax-ai/code --allow-scripts=@minimax-ai/code,better-sqlite3"
   },
   {
+   "id": "dsh",
+   "name": "DeepSeek Harness",
+   "location": "Windows",
+   "installed": true,
+   "mcp": false,
+   "skill": false,
+   "config_path": "C:\\Users\\you\\.dsh\\cordis.patch.yml",
+   "homepage": "https://deepseek.com/harness",
+   "install": "npm install -g @deepseek-ai/dsh"
+  },
+  {
    "id": "claude-code",
    "name": "Claude Code",
    "location": "WSL: archlinux",

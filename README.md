@@ -87,11 +87,11 @@ Add `--json` to any command for machine-readable output. Mods and downloads live
 
 On first launch the desktop app offers a wizard that connects the AI coding agents
 you have (Claude Code, Claude Desktop, Codex CLI, Cursor, VS Code Copilot, OpenCode,
-Gemini CLI, Antigravity CLI, Grok CLI, Pi, MiniMax Code) to Loom, on this PC and in
-each WSL distribution where they are installed. It registers Loom's MCP server in each
-one's config (merging, with a one-time backup) and installs the Loom skill in agents
-that read [Agent Skills](https://agentskills.io). Agents you install later are added
-from **Settings → AI agents**.
+Gemini CLI, Antigravity CLI, Grok CLI, Pi, MiniMax Code, DeepSeek Harness) to Loom, on
+this PC and in each WSL distribution where they are installed. It registers Loom's MCP
+server in each one's config (merging, with a one-time backup) and installs the Loom
+skill in agents that read [Agent Skills](https://agentskills.io). Agents you install
+later are added from **Settings → AI agents**.
 
 ![Agent setup](docs/screenshots/agents-wizard-choose.png)
 

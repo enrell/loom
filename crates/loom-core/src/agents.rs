@@ -18,6 +18,8 @@ use serde_json::{Map, Value, json};
 use crate::error::{Context, Error, Result};
 use crate::fsx;
 
+mod dsh;
+
 /// The Loom skill, shared by every agent that reads skills.
 pub const SKILL: &str = include_str!("../assets/skill/SKILL.md");
 
@@ -415,6 +417,9 @@ enum Format {
     /// `{ "$schema": …, "mcpServers": { name: { type: "stdio", command, args, env } } }`
     /// (MiniMax Code), whose schema allows no other keys.
     AgentPlugins,
+    /// A YAML patch list (DeepSeek Harness), where an MCP server is a plugin
+    /// entry of the harness' own MCP client.
+    Dsh,
 }
 
 /// The schema MiniMax Code's `mcp.json` declares.
@@ -592,6 +597,19 @@ const AGENTS: &[Spec] = &[
         homepage: "https://agent.minimax.io",
         install: "npm install -g @minimax-ai/code --allow-scripts=@minimax-ai/code,better-sqlite3",
     },
+    Spec {
+        id: "dsh",
+        name: "DeepSeek Harness",
+        exes: &["dsh"],
+        home_dirs: &[".dsh"],
+        home_files: &[],
+        appdata_dirs: &[],
+        format: Format::Dsh,
+        config: Base::Home(".dsh/cordis.patch.yml"),
+        skills: Some(".dsh/skills"),
+        homepage: "https://deepseek.com/harness",
+        install: "npm install -g @deepseek-ai/dsh",
+    },
 ];
 
 /// An agent and how Loom is wired into it.
@@ -695,6 +713,7 @@ pub fn setup(env: &AgentEnv, id: &str, mcp: &McpCommand) -> Result<SetupReport> 
         backup = backup_once(&config)?;
         match s.format {
             Format::CodexToml => edit_toml(&config, |doc| set_codex(doc, mcp))?,
+            Format::Dsh => dsh::write(&config, mcp)?,
             f => edit_json(&config, |root| set_json(root, f, mcp))?,
         }
     }
@@ -717,6 +736,9 @@ pub fn remove(env: &AgentEnv, id: &str) -> Result<()> {
     }
     if config.is_file() && is_registered(&config, s.format) {
         match s.format {
+            Format::Dsh => {
+                dsh::remove(&config)?;
+            }
             Format::CodexToml => edit_toml(&config, |doc| {
                 if let Some(t) = doc.get_mut("mcp_servers").and_then(|t| t.as_table_like_mut()) {
                     t.remove(SERVER);
@@ -760,7 +782,7 @@ fn json_key(f: Format) -> &'static str {
         Format::McpServers | Format::AgentPlugins => "mcpServers",
         Format::VsCode => "servers",
         Format::OpenCode => "mcp",
-        Format::CodexToml => unreachable!("toml"),
+        Format::CodexToml | Format::Dsh => unreachable!("not JSON"),
     }
 }
 
@@ -801,7 +823,7 @@ fn set_json(root: &mut Map<String, Value>, f: Format, m: &McpCommand) {
             command.extend(m.args.iter().map(|a| json!(a)));
             json!({ "type": "local", "command": command, "enabled": true })
         }
-        Format::CodexToml => unreachable!("toml"),
+        Format::CodexToml | Format::Dsh => unreachable!("not JSON"),
     };
     if let Some(env) = m.env_json() {
         entry[if f == Format::OpenCode { "environment" } else { "env" }] = env;
@@ -842,6 +864,9 @@ fn set_codex(doc: &mut toml_edit::DocumentMut, m: &McpCommand) {
 }
 
 fn is_registered(config: &Path, f: Format) -> bool {
+    if f == Format::Dsh {
+        return dsh::is_registered(config);
+    }
     let Ok(text) = std::fs::read_to_string(config) else { return false };
     match f {
         Format::CodexToml => text
@@ -1026,7 +1051,9 @@ mod tests {
     fn per_agent_shapes_and_skills() {
         let t = tempfile::tempdir().unwrap();
         let env = AgentEnv::sandbox(t.path());
-        for id in ["claude-code", "codex", "cursor", "vscode", "opencode", "gemini", "agy", "grok", "pi", "mcode"] {
+        for id in
+            ["claude-code", "codex", "cursor", "vscode", "opencode", "gemini", "agy", "grok", "pi", "mcode", "dsh"]
+        {
             setup(&env, id, &cmd()).unwrap();
         }
         let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
@@ -1336,6 +1363,26 @@ mod tests {
         assert_eq!((a.command, a.args), (PathBuf::from("/mnt/c/Loom/loom.exe"), vec!["mcp".to_owned()]));
         // Windows is left as it is.
         assert_eq!(AgentEnv::sandbox(t.path()).adapt(&plain), plain);
+    }
+
+    #[test]
+    fn deepseek_harness_gets_its_own_files() {
+        let t = tempfile::tempdir().unwrap();
+        let env = AgentEnv::sandbox(t.path());
+        let r = setup(&env, "dsh", &cmd()).unwrap();
+        assert_eq!(r.config_path, env.home.join(".dsh/cordis.patch.yml"));
+        let patch = std::fs::read_to_string(&r.config_path).unwrap();
+        assert!(patch.contains("name: '@deepseek-ai/dsh-mcp-client'"), "{patch}");
+        assert!(patch.contains("serverName: 'loom'"), "{patch}");
+        assert!(patch.contains(r"command: 'C:\Program Files\Loom\loom.exe'"), "{patch}");
+        assert!(env.home.join(".dsh/skills/loom/SKILL.md").is_file());
+        let status = list(&env).into_iter().find(|a| a.id == "dsh").unwrap();
+        assert!(status.mcp && status.skill == Some(true));
+
+        remove(&env, "dsh").unwrap();
+        let patch = std::fs::read_to_string(&r.config_path).unwrap();
+        assert!(!patch.contains("dsh-mcp-client"), "{patch}");
+        assert!(!env.home.join(".dsh/skills/loom").exists());
     }
 
     #[test]
