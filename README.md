@@ -181,11 +181,12 @@ crates/loom-mcp      MCP server
 apps/desktop         Tauri 2 desktop app
 plugins/             official game plugins
 marketplace/         the plugin index, contribution guide and review checklist
-docs/                architecture, plugin authoring
+docs/                architecture, plugin authoring, roadmap
 prototypes/          the Electron / Tauri / egui comparison behind the UI choice
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design,
+[docs/ROADMAP.md](docs/ROADMAP.md) for what comes next, and
 [CONTRIBUTING.md](CONTRIBUTING.md) to help.
 
 ## License

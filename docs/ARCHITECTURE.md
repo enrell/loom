@@ -130,4 +130,5 @@ In:
 - desktop app: game picker, mods, load order, downloads, embedded Nexus browser, launch
 
 Out (next): WASM plugins with code, LOOT masterlist sorting, collections,
-auto-update, Linux.
+auto-update, Linux. [ROADMAP.md](ROADMAP.md) has the full list with priorities
+and scope.
