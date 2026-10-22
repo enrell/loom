@@ -16,7 +16,7 @@ export interface Overview {
   id: string; name: string; path: string; profile: string; profiles: string[]; executables: Executable[];
   nexus_domain?: string; has_load_order: boolean; launch_mode: string; plugin: Locked;
 }
-export interface ModMeta { version?: string; source?: string; nexus?: { game: string; mod_id: number; file_id?: number }; generated_by?: string; installed: number }
+export interface ModMeta { version?: string; source?: string; nexus?: { game: string; mod_id: number; file_id?: number }; generated_by?: string; patches?: string; installed: number }
 export interface ModInfo { name: string; priority: number; enabled: boolean; files: number; bytes: number; meta: ModMeta; missing: boolean }
 export interface Conflict { path: string; winner: string; losers: string[] }
 export interface PluginEntry { name: string; active: boolean; implicit: boolean; provider: string; masters: string[]; is_master: boolean; is_light: boolean }
