@@ -38,6 +38,10 @@ pub struct Config {
     /// The desktop app already offered the AI-agent setup wizard.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub agents_wizard_seen: bool,
+    /// Show adult mod images without the blur. Off until the user turns it on.
+    /// The desktop offers the switch only while a Nexus account is signed in.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub show_adult_images: bool,
 }
 
 impl Config {
@@ -52,5 +56,21 @@ impl Config {
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = toml::to_string_pretty(self).expect("config serializes");
         crate::fsx::write_atomic(path, text.as_bytes()).ctx(|| format!("writing {}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adult_images_stay_off_until_asked() {
+        let fresh: Config = toml::from_str("").unwrap();
+        assert!(!fresh.show_adult_images);
+        let on: Config = toml::from_str("show_adult_images = true\n").unwrap();
+        assert!(on.show_adult_images);
+        let text = toml::to_string(&Config { show_adult_images: true, ..Config::default() }).unwrap();
+        assert!(text.contains("show_adult_images = true"));
+        assert!(!toml::to_string(&Config::default()).unwrap().contains("show_adult_images"));
     }
 }

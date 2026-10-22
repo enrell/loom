@@ -20,9 +20,11 @@ mod gql;
 pub mod login;
 mod www;
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -138,6 +140,30 @@ pub struct Downloaded {
     /// The archive was already in the downloads folder.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cached: bool,
+    /// Nexus requirements that are not already enabled. A plugin file is often
+    /// not named after the mod, so each entry carries the Nexus name and mod id.
+    /// This download does not install them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<DependencyWarning>,
+}
+
+/// A Nexus requirement the download did not satisfy.
+#[derive(Debug, Clone, Serialize)]
+pub struct DependencyWarning {
+    /// `missing`, `disabled`, `external`, `dlc`, or `unknown`.
+    pub status: &'static str,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mod_id: Option<u64>,
+    /// Folder of the installed mod, when it is present but disabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_as: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    /// One sentence. Names the Nexus mod, not a plugin file.
+    pub message: String,
 }
 
 /// How a download is handled.
@@ -221,6 +247,9 @@ pub struct BatchItem {
     /// The file that was downloaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<FileEntry>,
+    /// Nexus requirements of this mod that are not already enabled.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<DependencyWarning>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -508,10 +537,27 @@ impl Loom {
     }
 
     /// The captured browser session, if both halves are present.
+    ///
+    /// A renewal writes the library file and the next download in this process
+    /// has to see it, so a saved pair on disk wins over the copy in memory.
     fn nexus_session(&self) -> Option<www::Session> {
-        let cookies = self.config.nexus_cookies.as_deref().map(str::trim).filter(|c| !c.is_empty())?;
-        let user_agent = self.config.nexus_user_agent.as_deref().map(str::trim).filter(|u| !u.is_empty())?;
+        let (cookies, user_agent) = self.stored_nexus_pair();
+        let cookies = cookies.as_deref().map(str::trim).filter(|c| !c.is_empty())?;
+        let user_agent = user_agent.as_deref().map(str::trim).filter(|u| !u.is_empty())?;
         Some(www::Session { cookies: cookies.to_owned(), user_agent: user_agent.to_owned() })
+    }
+
+    /// Saved cookies and the user agent they belong to. The file wins when it
+    /// has a value, so a clearance renewed by another call is used immediately.
+    fn stored_nexus_pair(&self) -> (Option<String>, Option<String>) {
+        let disk = crate::config::Config::load(&self.home().join("config.toml")).unwrap_or_default();
+        let pick = |disk: Option<String>, memory: &Option<String>| {
+            disk.filter(|s| !s.trim().is_empty()).or_else(|| memory.clone().filter(|s| !s.trim().is_empty()))
+        };
+        (
+            pick(disk.nexus_cookies, &self.config.nexus_cookies),
+            pick(disk.nexus_user_agent, &self.config.nexus_user_agent),
+        )
     }
 
     /// True when the captured browser session would still pass Cloudflare
@@ -524,10 +570,52 @@ impl Loom {
     /// Signs in to Nexus Mods from a real browser and saves the session, so
     /// downloads work without the desktop app. Inside WSL this runs the Windows
     /// build, which writes this same library.
+    ///
+    /// When an account is already saved, this first asks Cloudflare for a new
+    /// clearance in a guest window and returns without a password. The sign-in
+    /// form opens only when that account is signed out.
     pub fn nexus_login(&mut self, opts: &login::Options) -> Result<login::Login> {
-        let delegated = crate::wsl::inside();
+        if !opts.force
+            && !crate::wsl::inside()
+            && let Some(header) = self.stored_nexus_pair().0.filter(|s| !s.trim().is_empty())
+        {
+            match login::renew(opts, &header) {
+                Ok(session) => return Ok(self.store_nexus_session(session, true)?),
+                // A dead account, or cookies that never held one, is the only
+                // reason to open the password form. A challenge that did not
+                // finish is returned as-is.
+                Err(e) if login::account_signed_out(&e) => {}
+                Err(e) if matches!(&e, Error::Invalid(m) if m.contains("no account session")) => {}
+                Err(e) => return Err(e),
+            }
+        }
         let session = login::capture(opts)?;
-        self.config.nexus_cookies = Some(session.header);
+        self.store_nexus_session(session, false)
+    }
+
+    /// Asks Cloudflare for a new clearance using the saved account. Does not
+    /// open the sign-in form; a signed-out account is an error.
+    pub fn nexus_renew(&self, opts: &login::Options) -> Result<login::Login> {
+        let header = self
+            .stored_nexus_pair()
+            .0
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| Error::invalid("no saved Nexus session to renew; sign in with `loom nexus login`"))?;
+        let session = login::renew(opts, &header)?;
+        self.store_nexus_session_file(&session)?;
+        let live = self.nexus_probe();
+        Ok(login::Login {
+            names: session.names,
+            user_agent: session.user_agent,
+            has_clearance: session.has_clearance,
+            live,
+            delegated: crate::wsl::inside(),
+            renewed: true,
+        })
+    }
+
+    fn store_nexus_session(&mut self, session: login::Session, renewed: bool) -> Result<login::Login> {
+        self.config.nexus_cookies = Some(session.header.clone());
         self.config.nexus_user_agent = Some(session.user_agent.clone());
         self.save_config()?;
         let live = self.nexus_probe();
@@ -536,8 +624,23 @@ impl Loom {
             user_agent: session.user_agent,
             has_clearance: session.has_clearance,
             live,
-            delegated,
+            delegated: crate::wsl::inside(),
+            renewed,
         })
+    }
+
+    /// Writes the renewed pair to the library file. Download calls only have a
+    /// shared reference, and [`Self::nexus_session`] reads this file back.
+    fn store_nexus_session_file(&self, session: &login::Session) -> Result<()> {
+        let path = self.home().join("config.toml");
+        let mut config = crate::config::Config::load(&path).unwrap_or_else(|_| self.config.clone());
+        config.nexus_cookies = Some(session.header.clone());
+        config.nexus_user_agent = Some(session.user_agent.clone());
+        if crate::wsl::inside() {
+            config.openvfs_dir = config.openvfs_dir.map(|p| crate::wsl::to_windows(&p));
+            config.tool_paths = config.tool_paths.iter().map(|p| crate::wsl::to_windows(p)).collect();
+        }
+        config.save(&path)
     }
 
     /// Checks what Nexus Mods downloads will use (validating a saved key live).
@@ -584,7 +687,8 @@ impl Loom {
             if !self.nexus_probe() {
                 status.problem = Some(
                     "Cloudflare is refusing the saved Nexus session, so downloads to \
-                     www.nexusmods.com will fail — `loom nexus login` captures it again"
+                     www.nexusmods.com will fail — `loom nexus renew` asks for a new clearance \
+                     without a password (`loom nexus login` if the account is signed out)"
                         .to_owned(),
                 );
             }
@@ -677,14 +781,28 @@ impl Loom {
         opts: &DownloadOptions,
         progress: &mut dyn FnMut(u64, Option<u64>),
     ) -> Result<Downloaded> {
+        Ok(self.prepare_download(game_id, mod_id, file_id, opts, progress)?.downloaded)
+    }
+
+    /// [`Self::nexus_download_with`] plus the page facts, so a batch can
+    /// recompute requirement warnings after earlier items are installed.
+    fn prepare_download(
+        &self,
+        game_id: &str,
+        mod_id: u64,
+        file_id: Option<u64>,
+        opts: &DownloadOptions,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<Prepared> {
         let game = self.game(game_id)?;
         let domain = nexus_domain(&game)?;
         let gid = gql::game_id(&domain)?;
-        let mod_info = gql::mod_info(&domain, gid, mod_id)?;
-        check_expected(opts.expect.as_deref(), mod_id, Some(&mod_info))?;
+        let page = PageFacts::load(&domain, gid, mod_id)?;
+        check_expected(opts.expect.as_deref(), mod_id, page.summary.as_ref())?;
         let files = gql::files(&domain, gid, mod_id)?;
-        let file = select_file(&files, file_id, &game.runtime())?;
-        self.fetch(&game, &domain, mod_id, Some(&mod_info), file, opts, progress)
+        let file = select_file(&files, file_id, &game.runtime())?.clone();
+        let downloaded = self.fetch(&game, &domain, mod_id, &page, &file, opts, progress)?;
+        Ok(Prepared { downloaded, page, file })
     }
 
     /// Downloads (and by default installs) a mod from a Nexus Mods URL
@@ -714,11 +832,11 @@ impl Loom {
         let parsed = NexusModUrl::parse(url)?;
         let game = self.game_for_domain(&parsed.domain)?;
         let gid = gql::game_id(&parsed.domain)?;
-        let mod_info = gql::mod_info(&parsed.domain, gid, parsed.mod_id)?;
-        check_expected(opts.expect.as_deref(), parsed.mod_id, Some(&mod_info))?;
+        let page = PageFacts::load(&parsed.domain, gid, parsed.mod_id)?;
+        check_expected(opts.expect.as_deref(), parsed.mod_id, page.summary.as_ref())?;
         let files = gql::files(&parsed.domain, gid, parsed.mod_id)?;
         let file = select_file(&files, file_id.or(parsed.file_id), &game.runtime())?;
-        self.fetch(&game, &parsed.domain, parsed.mod_id, Some(&mod_info), file, opts, progress)
+        self.fetch(&game, &parsed.domain, parsed.mod_id, &page, file, opts, progress)
     }
 
     /// Downloads an `nxm://` link and installs it (unless `install` is false).
@@ -743,15 +861,18 @@ impl Loom {
         let link = NxmLink::parse(url)?;
         let game = self.game_for_domain(&link.domain)?;
         // Site metadata is nice-to-have here: the link alone is enough.
-        let mut mod_info = None;
+        let mut page = PageFacts::default();
         let mut site_file = None;
         if let Ok(gid) = gql::game_id(&link.domain) {
-            mod_info = gql::mod_info(&link.domain, gid, link.mod_id).ok();
+            page = PageFacts::load(&link.domain, gid, link.mod_id)
+                .unwrap_or_else(|_| PageFacts { requirements_unreadable: true, ..PageFacts::default() });
             site_file = gql::files(&link.domain, gid, link.mod_id)
                 .ok()
                 .and_then(|files| files.into_iter().find(|f| f.file_id == link.file_id));
+        } else {
+            page.requirements_unreadable = true;
         }
-        check_expected(opts.expect.as_deref(), link.mod_id, mod_info.as_ref())?;
+        check_expected(opts.expect.as_deref(), link.mod_id, page.summary.as_ref())?;
         let file = site_file.unwrap_or_else(|| ModFile {
             file_id: link.file_id,
             uid: String::new(),
@@ -781,7 +902,7 @@ impl Loom {
             session.as_ref().map(|s| s.cookies.as_str()),
             link.key.as_deref().zip(link.expires),
         )?;
-        save_download(&game, &link.domain, link.mod_id, mod_info.as_ref(), &file, &uri, "nxm".into(), opts, progress)
+        save_download(&game, &link.domain, link.mod_id, &page, &file, &uri, "nxm".into(), opts, progress)
     }
 
     /// Resolves the download URL (unless the archive is already in the
@@ -792,74 +913,128 @@ impl Loom {
         game: &Game,
         domain: &str,
         mod_id: u64,
-        mod_info: Option<&ModSummary>,
+        page: &PageFacts,
         file: &ModFile,
         opts: &DownloadOptions,
         progress: &mut dyn FnMut(u64, Option<u64>),
     ) -> Result<Downloaded> {
         // A cached archive needs no credentials and no network.
-        let (uri, via) = if cached_archive(game, mod_info, mod_id, file).is_some() {
+        let (uri, via) = if cached_archive(game, page.summary.as_ref(), mod_id, file).is_some() {
             (String::new(), "cache".to_owned())
         } else {
-            check_disk(game, file)?;
-            self.resolve_uri(domain, mod_id, file)?
+            self.resolve_uri_renewing(domain, mod_id, file)?
         };
-        save_download(game, domain, mod_id, mod_info, file, &uri, via, opts, progress)
+        save_download(game, domain, mod_id, page, file, &uri, via, opts, progress)
     }
 
-    /// Installs several Nexus mods in a row. Each item is checked against its
-    /// expected name before downloading; a failure doesn't stop the others,
-    /// except one that would fail them all (no credentials, a Cloudflare
-    /// block, a full disk): those stop the batch and the rest are `skipped`.
+    /// Downloads several Nexus mods, up to [`BATCH_DOWNLOADS`] at a time, then
+    /// installs the archives that arrived, in the requested order. Each new
+    /// mod is inserted at the top, so the last item of the list wins file
+    /// conflicts — the same order as installing one at a time.
+    ///
+    /// A failure that would hit every remaining mod (credentials, Cloudflare,
+    /// a full disk) stops starting new downloads. Downloads already running
+    /// finish, and archives that arrived are still installed. Mods never
+    /// started are `skipped`. Any other failure is that item only.
     pub fn nexus_install_many(
         &self,
         game_id: &str,
         requests: &[InstallRequest],
-        progress: &mut dyn FnMut(u64, u64, Option<u64>),
+        progress: &mut (dyn FnMut(u64, u64, Option<u64>) + Send),
     ) -> Result<Vec<BatchItem>> {
-        self.game(game_id)?;
-        let mut out = Vec::with_capacity(requests.len());
-        let mut stopped: Option<String> = None;
-        for r in requests {
-            if let Some(why) = &stopped {
-                out.push(BatchItem {
-                    mod_id: r.mod_id,
-                    status: "skipped",
-                    installed: None,
-                    file: None,
-                    error: Some(format!("not tried: {why}")),
-                });
-                continue;
-            }
+        let game = self.game(game_id)?;
+        let domain = nexus_domain(&game)?;
+        let progress = Mutex::new(progress);
+        let fetched = run_bounded(requests.len(), BATCH_DOWNLOADS, |i, _stopped| {
+            let request = &requests[i];
             let opts = DownloadOptions {
-                install: true,
-                choices: r.choices.clone(),
+                install: false,
+                choices: request.choices.clone(),
                 no_fomod: false,
-                expect: r.expect.clone(),
+                expect: request.expect.clone(),
             };
-            let id = r.mod_id;
-            match self.nexus_download_with(game_id, id, r.file_id, &opts, &mut |d, t| progress(id, d, t)) {
-                Ok(d) => {
-                    let runtime = self.game(game_id)?.runtime();
-                    out.push(BatchItem {
-                        mod_id: id,
-                        status: "installed",
-                        installed: d.installed,
-                        file: d.file.as_ref().map(|f| entry_of(f, &runtime)),
-                        error: None,
-                    });
-                }
+            let id = request.mod_id;
+            let mut report = |done, total| {
+                let mut slot = locked(&progress);
+                (*slot)(id, done, total);
+            };
+            match self.prepare_download(game_id, id, request.file_id, &opts, &mut report) {
+                Ok(prepared) => Ok(prepared),
                 Err(e) => {
                     let msg = e.to_string();
-                    let fatal = msg.contains("Cloudflare")
-                        || msg.contains("downloads are not set up")
-                        || msg.contains("needs a Nexus credential")
-                        || msg.contains("not enough disk space")
-                        || msg.contains("refused the download link");
-                    if fatal {
-                        stopped = Some(msg.clone());
+                    let fatal = batch_fatal(&msg);
+                    Err((msg, fatal))
+                }
+            }
+        });
+
+        let runtime = game.runtime();
+        let mut out = Vec::with_capacity(requests.len());
+        let mut download_stop: Option<String> = None;
+        let mut install_stop: Option<String> = None;
+        for (request, slot) in requests.iter().zip(fetched) {
+            match slot {
+                None => {
+                    let why = download_stop.clone().unwrap_or_else(|| "the batch stopped".into());
+                    out.push(batch_skipped(request.mod_id, format!("not tried: {why}")));
+                }
+                Some(Err((msg, fatal))) => {
+                    if fatal && download_stop.is_none() {
+                        download_stop = Some(msg.clone());
                     }
-                    out.push(BatchItem { mod_id: id, status: "failed", installed: None, file: None, error: Some(msg) });
+                    out.push(BatchItem {
+                        mod_id: request.mod_id,
+                        status: "failed",
+                        installed: None,
+                        file: None,
+                        dependencies: Vec::new(),
+                        error: Some(msg),
+                    });
+                }
+                Some(Ok(prepared)) => {
+                    if let Some(why) = &install_stop {
+                        out.push(BatchItem {
+                            mod_id: request.mod_id,
+                            status: "skipped",
+                            installed: None,
+                            file: Some(entry_of(&prepared.file, &runtime)),
+                            dependencies: Vec::new(),
+                            error: Some(format!("not installed: {why}")),
+                        });
+                        continue;
+                    }
+                    match install_fetched(&game, &domain, request, &prepared) {
+                        Ok(installed) => {
+                            let warnings = dependency_warnings(
+                                &prepared.page.requirements,
+                                &prepared.page.dlc_requirements,
+                                &nexus_installs(&game, &domain),
+                                prepared.page.requirements_unreadable,
+                            );
+                            out.push(BatchItem {
+                                mod_id: request.mod_id,
+                                status: "installed",
+                                installed: Some(installed),
+                                file: Some(entry_of(&prepared.file, &runtime)),
+                                dependencies: warnings,
+                                error: None,
+                            });
+                        }
+                        Err(e) => {
+                            let msg = e.to_string();
+                            if batch_fatal(&msg) {
+                                install_stop = Some(msg.clone());
+                            }
+                            out.push(BatchItem {
+                                mod_id: request.mod_id,
+                                status: "failed",
+                                installed: None,
+                                file: Some(entry_of(&prepared.file, &runtime)),
+                                dependencies: Vec::new(),
+                                error: Some(msg),
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -944,6 +1119,30 @@ impl Loom {
         ))
     }
 
+    /// [`Self::resolve_uri`], and on a Cloudflare refusal one attempt to mint a
+    /// new clearance from the saved account before trying the link again.
+    ///
+    /// Parallel downloads share that one attempt. The others wait for it and
+    /// then try the link once more, instead of failing on the stale clearance
+    /// or opening a second browser.
+    fn resolve_uri_renewing(&self, domain: &str, mod_id: u64, file: &ModFile) -> Result<(String, String)> {
+        match self.resolve_uri(domain, mod_id, file) {
+            Err(e) if e.to_string().contains("Cloudflare") => {
+                let _guard = locked(&CLEARANCE_RENEW);
+                if CLEARANCE_RENEW_TRIED.swap(true, Ordering::Relaxed) {
+                    return self.resolve_uri(domain, mod_id, file);
+                }
+                let refresh = login::Options { timeout: Duration::from_secs(90), ..login::Options::default() };
+                match self.nexus_renew(&refresh) {
+                    Ok(done) if done.live => self.resolve_uri(domain, mod_id, file),
+                    Ok(_) => Err(e),
+                    Err(renew_err) => Err(renew_err),
+                }
+            }
+            other => other,
+        }
+    }
+
     /// The set-up game whose plugin declares this Nexus domain.
     pub fn game_for_domain(&self, domain: &str) -> Result<Game> {
         for id in self.game_ids()? {
@@ -956,6 +1155,22 @@ impl Loom {
         Err(Error::invalid(format!("no set-up game uses the Nexus domain {domain:?}; add its plugin and game first")))
     }
 }
+
+/// One clearance renewal per process. A refusal that survives it is not
+/// retried, or a batch would open a browser for every mod. Never reset:
+/// a later batch in this process does not open another window.
+static CLEARANCE_RENEW_TRIED: AtomicBool = AtomicBool::new(false);
+
+/// Serializes the single renewal so waiters block until it finishes.
+static CLEARANCE_RENEW: Mutex<()> = Mutex::new(());
+
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// How many archives [`Loom::nexus_install_many`] downloads at once.
+/// Nexus and Cloudflare, not the CPU, set the limit.
+const BATCH_DOWNLOADS: usize = 4;
 
 fn entry_of(f: &ModFile, rt: &RuntimeInfo) -> FileEntry {
     let fit = file_fit(f, rt);
@@ -986,48 +1201,115 @@ fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
 }
 
+/// Bytes reserved by downloads that have not landed yet, keyed by the
+/// downloads folder. Parallel checks would otherwise all see the same free
+/// space and pass together.
+fn disk_holds() -> &'static Mutex<HashMap<PathBuf, u64>> {
+    static HOLDS: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
+    HOLDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// One archive name at a time. Two jobs for the same file share `{base}.part`.
+fn archive_locks() -> &'static Mutex<HashMap<String, Arc<Mutex<()>>>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Disk space held until the archive is on disk. Dropped on failure too, so
+/// a later batch is not stuck with a reservation from a download that ended.
+struct DiskHold {
+    dir: PathBuf,
+    bytes: u64,
+}
+
+impl Drop for DiskHold {
+    fn drop(&mut self) {
+        if self.bytes == 0 {
+            return;
+        }
+        let mut held = locked(disk_holds());
+        if let Some(n) = held.get_mut(&self.dir) {
+            *n = n.saturating_sub(self.bytes);
+            if *n == 0 {
+                held.remove(&self.dir);
+            }
+        }
+    }
+}
+
+/// Reserves `need` bytes against `free` minus what this process already
+/// reserved for `dir`. The check and the add are one critical section.
+/// `Err` is how many of those free bytes were still unreserved.
+fn hold_bytes(dir: &Path, need: u64, free: u64) -> std::result::Result<DiskHold, u64> {
+    if need == 0 {
+        return Ok(DiskHold { dir: dir.to_path_buf(), bytes: 0 });
+    }
+    let mut held = locked(disk_holds());
+    let used = held.get(dir).copied().unwrap_or(0);
+    let available = free.saturating_sub(used);
+    if available < need {
+        return Err(available);
+    }
+    *held.entry(dir.to_path_buf()).or_default() += need;
+    Ok(DiskHold { dir: dir.to_path_buf(), bytes: need })
+}
+
 /// Refuses a download the drive can't hold (archive, extracted copy and the
-/// mod being built need roughly four times the archive).
-fn check_disk(game: &Game, file: &ModFile) -> Result<()> {
-    let Some(size) = file.size else { return Ok(()) };
+/// mod being built need roughly four times the archive). Parallel callers
+/// share one reservation count, so they can't all pass on the same free space.
+fn reserve_disk(game: &Game, file: &ModFile) -> Result<DiskHold> {
+    let Some(size) = file.size else {
+        return Ok(DiskHold { dir: game.downloads_dir(), bytes: 0 });
+    };
     let need = size.saturating_mul(4);
-    if let Some(free) = fsx::free_space(&game.downloads_dir())
-        && free < need
-    {
-        return Err(Error::invalid(format!(
+    let dir = game.downloads_dir();
+    let Some(free) = fsx::free_space(&dir) else {
+        return Ok(DiskHold { dir, bytes: 0 });
+    };
+    hold_bytes(&dir, need, free).map_err(|available| {
+        Error::invalid(format!(
             "not enough disk space: {:?} is {} and installing it needs about {} free, but only {} is free. \
              The downloads folder holds {}; loom_downloads_clean frees it (archives are downloaded again when needed)",
             file.name,
             gb(size),
             gb(need),
-            gb(free),
-            gb(fsx::dir_size(&game.downloads_dir()))
-        )));
-    }
-    Ok(())
+            gb(available),
+            gb(fsx::dir_size(&dir))
+        ))
+    })
 }
 
-/// Streams `uri` into the game's `downloads/` (unless that archive is already
-/// there) and installs it, setting Nexus metadata so `loom mods` and the
-/// desktop app show the source.
-#[allow(clippy::too_many_arguments)]
-fn save_download(
+fn with_archive<T>(base: &str, body: impl FnOnce() -> T) -> T {
+    let mutex = {
+        let mut map = locked(archive_locks());
+        map.entry(base.to_owned()).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+    };
+    let _guard = locked(&mutex);
+    body()
+}
+
+/// The archive for `file`, downloading it when the folder doesn't have it.
+/// The same archive name is locked for the whole write, and the cache is
+/// checked again after the lock: two parallel jobs must not share one `.part`.
+fn acquire_archive(
     game: &Game,
-    domain: &str,
     mod_id: u64,
-    mod_info: Option<&ModSummary>,
+    page: &PageFacts,
     file: &ModFile,
     uri: &str,
-    via: String,
-    opts: &DownloadOptions,
     progress: &mut dyn FnMut(u64, Option<u64>),
-) -> Result<Downloaded> {
-    let (archive, cached) = if let Some(p) = cached_archive(game, mod_info, mod_id, file) {
-        let len = std::fs::metadata(&p).map_or(0, |m| m.len());
-        progress(len, Some(len));
-        (p, true)
-    } else {
-        let base = archive_base(mod_info.map_or(file.name.as_str(), |m| m.name.as_str()), mod_id, file.file_id);
+) -> Result<(PathBuf, bool)> {
+    let mod_info = page.summary.as_ref();
+    if let Some(found) = cached_hit(game, mod_info, mod_id, file, progress) {
+        return Ok(found);
+    }
+    let base = archive_base(mod_info.map_or(file.name.as_str(), |m| m.name.as_str()), mod_id, file.file_id);
+    with_archive(&base, || {
+        if let Some(found) = cached_hit(game, mod_info, mod_id, file, progress) {
+            return Ok(found);
+        }
+        // Held until the rename, including when the download fails.
+        let _hold = reserve_disk(game, file)?;
         let dir = game.downloads_dir();
         let tmp = dir.join(format!("{base}.download"));
         download(uri, &tmp, progress)?;
@@ -1040,8 +1322,122 @@ fn save_download(
             .unwrap_or("bin");
         let dest = dir.join(format!("{base}.{ext}"));
         std::fs::rename(&tmp, &dest).ctx(|| format!("saving {}", dest.display()))?;
-        (dest, false)
+        Ok((dest, false))
+    })
+}
+
+fn cached_hit(
+    game: &Game,
+    mod_info: Option<&ModSummary>,
+    mod_id: u64,
+    file: &ModFile,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Option<(PathBuf, bool)> {
+    let p = cached_archive(game, mod_info, mod_id, file)?;
+    let len = std::fs::metadata(&p).map_or(0, |m| m.len());
+    progress(len, Some(len));
+    Some((p, true))
+}
+
+type JobResult<T> = std::result::Result<T, (String, bool)>;
+
+/// Runs `work` for `0..count` with at most `limit` calls in flight.
+///
+/// `work` returns `Err((message, fatal))` for a failed item. A fatal error
+/// stops claiming new indexes (the `AtomicBool` is set, and `work` may set it
+/// itself before returning). Indexes never claimed stay `None`. In-flight
+/// calls finish and keep their results. The vector is in index order.
+fn run_bounded<T, F>(count: usize, limit: usize, work: F) -> Vec<Option<JobResult<T>>>
+where
+    T: Send,
+    F: Fn(usize, &AtomicBool) -> JobResult<T> + Sync,
+{
+    if count == 0 {
+        return Vec::new();
+    }
+    let limit = limit.max(1).min(count);
+    let slots: Vec<Mutex<Option<JobResult<T>>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    let next = Mutex::new(0usize);
+    let stopped = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..limit {
+            scope.spawn(|| {
+                loop {
+                    let i = {
+                        let mut n = locked(&next);
+                        if stopped.load(Ordering::Acquire) || *n >= count {
+                            break;
+                        }
+                        let i = *n;
+                        *n += 1;
+                        i
+                    };
+                    let result = work(i, &stopped);
+                    if let Err((_, true)) = &result {
+                        let _claim = locked(&next);
+                        stopped.store(true, Ordering::Release);
+                    }
+                    *locked(&slots[i]) = Some(result);
+                }
+            });
+        }
+    });
+    slots.into_iter().map(|slot| slot.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)).collect()
+}
+
+fn batch_fatal(msg: &str) -> bool {
+    msg.contains("Cloudflare")
+        || msg.contains("downloads are not set up")
+        || msg.contains("needs a Nexus credential")
+        || msg.contains("not enough disk space")
+        || msg.contains("refused the download link")
+        || msg.contains("saved Nexus account is signed out")
+        || msg.contains("no saved Nexus session")
+}
+
+fn batch_skipped(mod_id: u64, error: String) -> BatchItem {
+    BatchItem { mod_id, status: "skipped", installed: None, file: None, dependencies: Vec::new(), error: Some(error) }
+}
+
+fn install_fetched(
+    game: &Game,
+    domain: &str,
+    request: &InstallRequest,
+    prepared: &Prepared,
+) -> Result<crate::mods::Installed> {
+    let mod_info = prepared.downloaded.mod_info.as_ref();
+    let file = &prepared.file;
+    let opts = InstallOptions {
+        name: mod_info.map(|m| m.name.clone()).filter(|n| crate::paths::is_safe_name(n)),
+        replace: true,
+        meta: ModMeta {
+            version: file.version.clone().or_else(|| mod_info.and_then(|m| m.version.clone())),
+            nexus: Some(NexusRef { game: domain.to_owned(), mod_id: request.mod_id, file_id: Some(file.file_id) }),
+            ..ModMeta::default()
+        },
+        choices: request.choices.clone(),
+        no_fomod: false,
     };
+    game.install_mod(&prepared.downloaded.archive, &opts)
+}
+
+/// Streams `uri` into the game's `downloads/` (unless that archive is already
+/// there) and installs it, setting Nexus metadata so `loom mods` and the
+/// desktop app show the source.
+#[allow(clippy::too_many_arguments)]
+fn save_download(
+    game: &Game,
+    domain: &str,
+    mod_id: u64,
+    page: &PageFacts,
+    file: &ModFile,
+    uri: &str,
+    via: String,
+    opts: &DownloadOptions,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<Downloaded> {
+    let mod_info = page.summary.as_ref();
+    let (archive, cached) = acquire_archive(game, mod_id, page, file, uri, progress)?;
     let installed = if opts.install {
         let install = InstallOptions {
             name: mod_info.map(|m| m.name.clone()).filter(|n| crate::paths::is_safe_name(n)),
@@ -1070,7 +1466,176 @@ fn save_download(
         installed,
         fit: listed.then(|| file_fit(file, &game.runtime())).filter(|f| f.verdict != Verdict::Unknown),
         cached,
+        dependencies: dependency_warnings(
+            &page.requirements,
+            &page.dlc_requirements,
+            &nexus_installs(game, domain),
+            page.requirements_unreadable,
+        ),
     })
+}
+
+/// A download kept aside from its install, so a batch can install in order.
+struct Prepared {
+    downloaded: Downloaded,
+    page: PageFacts,
+    file: ModFile,
+}
+
+/// What the page said about a mod, plus whether that list could be read.
+struct PageFacts {
+    summary: Option<ModSummary>,
+    requirements: Vec<ModRequirement>,
+    dlc_requirements: Vec<DlcRequirement>,
+    /// The requirements query failed. The download still proceeds.
+    requirements_unreadable: bool,
+}
+
+impl Default for PageFacts {
+    fn default() -> Self {
+        Self { summary: None, requirements: Vec::new(), dlc_requirements: Vec::new(), requirements_unreadable: false }
+    }
+}
+
+impl PageFacts {
+    /// The mod page. A missing mod is an error; a requirements query that
+    /// fails is recorded and does not stop the download.
+    fn load(domain: &str, gid: u64, mod_id: u64) -> Result<Self> {
+        let summary = gql::mod_info(domain, gid, mod_id)?;
+        let mut page = Self { summary: Some(summary), ..Self::default() };
+        match gql::requirements(domain, gid, mod_id) {
+            Ok((requirements, dlc)) => {
+                page.requirements = requirements;
+                page.dlc_requirements = dlc;
+            }
+            Err(_) => page.requirements_unreadable = true,
+        }
+        Ok(page)
+    }
+}
+
+/// Nexus mod id → (enabled, folder name) for mods installed in this game.
+fn nexus_installs(game: &Game, domain: &str) -> HashMap<u64, (bool, String)> {
+    let mut out = HashMap::new();
+    let Ok(mods) = game.mods() else { return out };
+    for m in mods {
+        let Some(nx) = m.meta.nexus else { continue };
+        if !nx.game.eq_ignore_ascii_case(domain) {
+            continue;
+        }
+        match out.get_mut(&nx.mod_id) {
+            Some((enabled, name)) if m.enabled && !*enabled => {
+                *enabled = true;
+                *name = m.name;
+            }
+            Some(_) => {}
+            None => {
+                out.insert(nx.mod_id, (m.enabled, m.name));
+            }
+        }
+    }
+    out
+}
+
+/// Requirements that still need a person: not installed, disabled, hosted
+/// outside Nexus, or a DLC. An enabled Nexus mod is left out.
+fn dependency_warnings(
+    requirements: &[ModRequirement],
+    dlc: &[DlcRequirement],
+    installed: &HashMap<u64, (bool, String)>,
+    unreadable: bool,
+) -> Vec<DependencyWarning> {
+    let mut out = Vec::new();
+    if unreadable {
+        out.push(DependencyWarning {
+            status: "unknown",
+            name: String::new(),
+            mod_id: None,
+            installed_as: None,
+            url: None,
+            notes: None,
+            message: "could not read this mod's Nexus requirements".into(),
+        });
+    }
+    for r in requirements {
+        let outside = r.external || r.mod_id.is_none();
+        if outside {
+            let mut message = format!("Nexus requires \"{}\" from outside Nexus", r.name);
+            if let Some(url) = &r.url {
+                message.push(' ');
+                message.push_str(url);
+            }
+            if let Some(notes) = &r.notes {
+                message.push_str(" — ");
+                message.push_str(notes);
+            }
+            message.push_str(". Its files may not be named after the mod.");
+            out.push(DependencyWarning {
+                status: "external",
+                name: r.name.clone(),
+                mod_id: r.mod_id,
+                installed_as: None,
+                url: r.url.clone(),
+                notes: r.notes.clone(),
+                message,
+            });
+            continue;
+        }
+        let id = r.mod_id.expect("mod id");
+        match installed.get(&id) {
+            Some((true, _)) => {}
+            Some((false, folder)) => out.push(DependencyWarning {
+                status: "disabled",
+                name: r.name.clone(),
+                mod_id: Some(id),
+                installed_as: Some(folder.clone()),
+                url: r.url.clone(),
+                notes: r.notes.clone(),
+                message: format!("Nexus requires \"{}\" (mod {id}), installed as \"{folder}\" but disabled", r.name),
+            }),
+            None => {
+                let mut message = format!(
+                    "Nexus requires \"{}\" (mod {id}), which is not installed. Its plugin file may not be named after the mod.",
+                    r.name
+                );
+                if let Some(url) = &r.url {
+                    message.push(' ');
+                    message.push_str(url);
+                }
+                if let Some(notes) = &r.notes {
+                    message.push_str(" — ");
+                    message.push_str(notes);
+                }
+                out.push(DependencyWarning {
+                    status: "missing",
+                    name: r.name.clone(),
+                    mod_id: Some(id),
+                    installed_as: None,
+                    url: r.url.clone(),
+                    notes: r.notes.clone(),
+                    message,
+                });
+            }
+        }
+    }
+    for d in dlc {
+        let mut message =
+            format!("Nexus requires the DLC \"{}\". Loom does not check whether this game has it.", d.name);
+        if let Some(notes) = &d.notes {
+            message.push(' ');
+            message.push_str(notes);
+        }
+        out.push(DependencyWarning {
+            status: "dlc",
+            name: d.name.clone(),
+            mod_id: None,
+            installed_as: None,
+            url: None,
+            notes: d.notes.clone(),
+            message,
+        });
+    }
+    out
 }
 
 /// What a clean of the downloads folder removed.
@@ -1437,5 +2002,189 @@ mod tests {
         let status = loom.nexus_status().unwrap();
         assert_eq!(status.mode, "none");
         assert!(status.problem.is_some_and(|p| p.contains("not set up")));
+    }
+
+    fn req(id: Option<u64>, name: &str, external: bool) -> ModRequirement {
+        ModRequirement { mod_id: id, name: name.into(), external, url: None, notes: None }
+    }
+
+    #[test]
+    fn a_download_names_requirements_the_plugin_file_does_not() {
+        let installed = HashMap::from([(12604u64, (true, "SkyUI".into())), (598u64, (false, "Some Folder".into()))]);
+        let warnings = dependency_warnings(
+            &[
+                req(Some(12604), "SkyUI", false),
+                req(Some(13048), "PapyrusUtil SE", false),
+                req(Some(598), "CBBE", false),
+                req(None, "SKSE", true),
+            ],
+            &[DlcRequirement { id: "1".into(), name: "Dawnguard".into(), notes: None }],
+            &installed,
+            false,
+        );
+        let messages: Vec<&str> = warnings.iter().map(|w| w.message.as_str()).collect();
+        assert!(!messages.iter().any(|m| m.contains("SkyUI")), "an enabled mod is not a warning");
+        assert!(
+            messages.iter().any(|m| m.contains("PapyrusUtil SE") && m.contains("13048") && m.contains("not installed"))
+        );
+        assert!(messages.iter().any(|m| m.contains("CBBE") && m.contains("Some Folder") && m.contains("disabled")));
+        assert!(messages.iter().any(|m| m.contains("SKSE") && m.contains("outside Nexus")));
+        assert!(messages.iter().any(|m| m.contains("Dawnguard")));
+        assert_eq!(warnings.iter().find(|w| w.mod_id == Some(13048)).map(|w| w.status), Some("missing"));
+    }
+
+    #[test]
+    fn an_unreadable_requirement_list_is_itself_a_warning() {
+        let warnings = dependency_warnings(&[], &[], &HashMap::new(), true);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message.contains("could not read"));
+    }
+
+    #[test]
+    fn an_empty_batch_runs_nothing() {
+        let results = run_bounded(0, BATCH_DOWNLOADS, |i, _| Ok::<usize, (String, bool)>(i));
+        assert_eq!(results.len(), 0);
+    }
+
+    #[test]
+    fn one_batch_item_keeps_its_place() {
+        let results = run_bounded(1, BATCH_DOWNLOADS, |i, _| Ok::<usize, (String, bool)>(i));
+        assert_eq!(results.len(), 1);
+        assert!(matches!(results[0], Some(Ok(0))));
+    }
+
+    #[test]
+    fn batch_results_stay_in_request_order_and_overlap_is_capped() {
+        use std::sync::atomic::AtomicUsize;
+        let inflight = AtomicUsize::new(0);
+        let max = AtomicUsize::new(0);
+        let wave = AtomicUsize::new(0);
+        let go = AtomicBool::new(false);
+        let results = run_bounded(6, BATCH_DOWNLOADS, |i, _| {
+            let n = inflight.fetch_add(1, Ordering::SeqCst) + 1;
+            max.fetch_max(n, Ordering::SeqCst);
+            let w = wave.fetch_add(1, Ordering::SeqCst) + 1;
+            if w == BATCH_DOWNLOADS {
+                go.store(true, Ordering::SeqCst);
+            }
+            if w <= BATCH_DOWNLOADS {
+                while !go.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+            }
+            inflight.fetch_sub(1, Ordering::SeqCst);
+            Ok::<usize, (String, bool)>(i)
+        });
+        assert_eq!(max.load(Ordering::SeqCst), BATCH_DOWNLOADS);
+        let got: Vec<_> = results.into_iter().map(|slot| slot.unwrap().unwrap()).collect();
+        assert_eq!(got, vec![0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_fatal_item_stops_unstarted_work_and_keeps_the_one_in_flight() {
+        let barrier = std::sync::Barrier::new(2);
+        let results = run_bounded(5, 2, |i, stopped| {
+            barrier.wait();
+            if i == 0 {
+                stopped.store(true, Ordering::SeqCst);
+                Err(("Cloudflare refused the download".into(), true))
+            } else {
+                while !stopped.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                Ok(i)
+            }
+        });
+        assert!(matches!(&results[0], Some(Err((msg, true))) if msg.contains("Cloudflare")));
+        assert!(matches!(results[1], Some(Ok(1))));
+        assert!(results[2..].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_ordinary_failure_does_not_stop_the_batch() {
+        let results = run_bounded(3, 2, |i, _| if i == 1 { Err(("missing name".into(), false)) } else { Ok(i) });
+        assert!(matches!(results[0], Some(Ok(0))));
+        assert!(matches!(&results[1], Some(Err((msg, false))) if msg == "missing name"));
+        assert!(matches!(results[2], Some(Ok(2))));
+    }
+
+    #[test]
+    fn parallel_reservations_cannot_oversubscribe_one_disk() {
+        use std::sync::atomic::AtomicUsize;
+        let dir = PathBuf::from("loom-test-parallel-reserve");
+        let wins = AtomicUsize::new(0);
+        let kept = Mutex::new(Vec::new());
+        let barrier = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    if let Ok(hold) = hold_bytes(&dir, 40, 100) {
+                        wins.fetch_add(1, Ordering::SeqCst);
+                        locked(&kept).push(hold);
+                    }
+                });
+            }
+        });
+        assert_eq!(wins.load(Ordering::SeqCst), 2);
+        locked(&kept).clear();
+        assert!(hold_bytes(&dir, 40, 100).is_ok());
+    }
+
+    #[test]
+    fn a_finished_download_releases_its_disk_hold() {
+        let dir = PathBuf::from("loom-test-release-hold");
+        let first = hold_bytes(&dir, 80, 100).expect("first reservation");
+        assert!(hold_bytes(&dir, 80, 100).is_err());
+        drop(first);
+        let again = hold_bytes(&dir, 80, 100).expect("released");
+        drop(again);
+    }
+
+    #[test]
+    fn one_archive_name_is_written_by_one_thread() {
+        use std::sync::atomic::AtomicUsize;
+        let current = AtomicUsize::new(0);
+        let overlap = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    with_archive("loom-test-same-archive", || {
+                        let n = current.fetch_add(1, Ordering::SeqCst) + 1;
+                        if n > 1 {
+                            overlap.fetch_add(1, Ordering::SeqCst);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(40));
+                        current.fetch_sub(1, Ordering::SeqCst);
+                    });
+                });
+            }
+        });
+        assert_eq!(overlap.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn different_archive_names_download_together() {
+        use std::sync::atomic::AtomicUsize;
+        let arrived = AtomicUsize::new(0);
+        let go = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for base in ["loom-test-archive-a", "loom-test-archive-b"] {
+                let arrived = &arrived;
+                let go = &go;
+                scope.spawn(move || {
+                    with_archive(base, || {
+                        let seen = arrived.fetch_add(1, Ordering::SeqCst) + 1;
+                        if seen == 2 {
+                            go.store(true, Ordering::SeqCst);
+                        }
+                        while !go.load(Ordering::SeqCst) {
+                            std::thread::yield_now();
+                        }
+                    });
+                });
+            }
+        });
+        assert!(go.load(Ordering::SeqCst));
     }
 }

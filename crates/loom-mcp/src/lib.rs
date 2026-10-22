@@ -26,6 +26,7 @@ To fix a setup, call loom_doctor, apply the suggested fixes, and call loom_docto
 Tools (translators, editors) run inside the game's virtual view and write into a 'Generated - <tool>' mod. \
 To download from Nexus Mods: loom_nexus_status, then loom_nexus_search (game id), loom_nexus_files for file ids, then loom_nexus_download (installs by default). \
 Several mods at once: loom_nexus_install_many with each mod's id and the name you expect, one call for the whole list. \
+That call downloads a few archives at a time and installs them in list order. \
 loom_game_info reports the game's exact version and store: script extender mods ship one build per game version, and Loom already picks the build that fits (loom_nexus_files rates each file) and answers FOMOD installers by the game's version. \
 Installs report what was installed and which FOMOD answers were guessed; to change an answer use loom_fomod_options and loom_mod_reinstall with choices, never unpack archives or copy files by hand. \
 Check a setup with loom_doctor (it reads plugin DLLs and reports ones that will not load on this game version) before starting the game; loom_launch with timeout tests a start and returns the game's log findings.";
@@ -428,17 +429,19 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "loom_nexus_login",
-            description: "Sign in to Nexus Mods in a guest browser window and save the session, so downloads work. Opens Edge or Chrome: the user signs in there (saved passwords are not filled in, and their own browser is not touched). Returns the cookie names it captured and whether Cloudflare accepted the session. The window is closed and its profile deleted afterwards.",
+            description: "Sign in to Nexus Mods in a guest browser window and save the session, so downloads work. When an account is already saved, refreshes Cloudflare's clearance in that window without asking for the password; the sign-in form opens only if that account is signed out. Pass force to open the sign-in form anyway (switch account). Saved passwords are not filled in, and the user's own browser is not touched. Returns the cookie names it captured and whether Cloudflare accepted the session. The window is closed and its profile deleted afterwards.",
             params: &[
                 ("timeout", "integer", "Seconds to wait for the user to sign in (default 360)", false),
                 ("browser", "string", "Browser executable to use instead of looking for Edge or Chrome", false),
                 ("keep_open", "boolean", "Leave the browser open afterwards, to sign in again in that window", false),
+                ("force", "boolean", "Open the sign-in form even when an account is already saved", false),
             ],
             handler: |l, a| {
                 let opts = loom_core::nexus::login::Options {
                     timeout: std::time::Duration::from_secs(a.get("timeout").and_then(Value::as_u64).unwrap_or(360)),
                     browser: opt_str(a, "browser").map(PathBuf::from),
                     keep_open: a.get("keep_open").and_then(Value::as_bool).unwrap_or(false),
+                    force: a.get("force").and_then(Value::as_bool).unwrap_or(false),
                 };
                 to_json(l.nexus_login(&opts)?)
             },
@@ -487,7 +490,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "loom_nexus_download",
-            description: "Download a mod from Nexus Mods into the game and install it (downloads only with install=false). Pass either url (https://www.nexusmods.com/<domain>/mods/<id> or nxm://...) or (game + mod_id). Without file_id it takes the current main file that fits this game's version and store, else the newest main file. Pass expect (the mod's name) to be refused, before anything is downloaded, when the id turns out to be another mod. Archives are named <mod>-<id>-<file> and reused when already downloaded. FOMOD installers are answered by the game's version; pass choices to answer differently.",
+            description: "Download a mod from Nexus Mods into the game and install it (downloads only with install=false). Pass either url (https://www.nexusmods.com/<domain>/mods/<id> or nxm://...) or (game + mod_id). Without file_id it takes the current main file that fits this game's version and store, else the newest main file. Pass expect (the mod's name) to be refused, before anything is downloaded, when the id turns out to be another mod. Archives are named <mod>-<id>-<file> and reused when already downloaded. FOMOD installers are answered by the game's version; pass choices to answer differently. The result's dependencies lists Nexus requirements that are not already enabled: missing mods (Nexus name and mod id — a plugin file is often not named after the mod), mods installed but disabled, requirements hosted outside Nexus, and required DLC. This download does not install them.",
             params: &[
                 ("game", "string", "Game id, e.g. skyrimse (optional when url is given)", false),
                 ("mod_id", "integer", "Nexus mod id (optional when url is given)", false),
@@ -521,7 +524,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "loom_nexus_install_many",
-            description: "Download and install several Nexus mods in one call. Each item is {mod_id, expect (the mod's name, checked before downloading), file_id?, choices?}. A failing item does not stop the others, except a failure that would hit them all (no credentials, a Cloudflare block, a full disk): then the rest are reported skipped. Prefer this to many loom_nexus_download calls; follow with one loom_load_order_sort and loom_doctor.",
+            description: "Download and install several Nexus mods in one call. Up to 4 archives download at once; installs then run in list order, so the last item ends up at the top of the mod list. Each item is {mod_id, expect (the mod's name, checked before downloading), file_id?, choices?}. A failing item does not stop the others, except a failure that would hit them all (no credentials, a Cloudflare block, a full disk): then mods not started are reported skipped, and archives already downloaded are still installed. Each installed item's dependencies lists Nexus requirements that are not already enabled, by Nexus name and mod id (a plugin file is often not named after the mod). This call does not install those requirements. Prefer this to many loom_nexus_download calls; follow with one loom_load_order_sort and loom_doctor.",
             params: &[GAME, ("mods", "install_requests", "Mods to install, in order", true)],
             handler: |l, a| {
                 let requests = install_requests(a)?;

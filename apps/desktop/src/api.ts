@@ -24,10 +24,10 @@ export interface Problem { severity: "error" | "warning" | "info"; code: string;
 export interface ToolInfo { id: string; name: string; description: string; homepage?: string; found?: string; output: string; agent_notes: string; plugin: string }
 export interface InstalledPlugin { lock: Locked; name: string; game?: string; tools: number }
 export interface MarketEntry { id: string; name: string; kind: string; games: string[]; description: string; tags: string[]; versions: { version: string; ref: string; sum: string; reviewed: string }[] }
-export interface Settings { nexus_api_key_set: boolean; nexus_session_set: boolean; launch_mode?: string; marketplace: string; mount_available: boolean; home: string; agents_wizard_seen: boolean }
+export interface Settings { nexus_api_key_set: boolean; nexus_session_set: boolean; launch_mode?: string; marketplace: string; mount_available: boolean; home: string; agents_wizard_seen: boolean; show_adult_images: boolean }
 export interface NexusUser { name: string; is_premium: boolean; is_supporter: boolean }
 export interface NexusStatus { mode: "api-key" | "session" | "none"; api_key: boolean; session: boolean; user?: NexusUser; problem?: string }
-export interface SessionCapture { cookies?: number; names?: string[]; has_session: boolean; has_cf: boolean; live?: boolean; changed?: boolean }
+export interface SessionCapture { cookies?: number; names?: string[]; has_session: boolean; has_cf: boolean; live?: boolean; changed?: boolean; renewed?: boolean }
 export interface Agent { id: string; name: string; location: string; installed: boolean; mcp: boolean; skill: boolean | null; config_path: string; homepage: string; install: string }
 export interface NexusModSummary {
   mod_id: number; name: string; version?: string; author?: string; summary?: string; downloads: number; endorsements: number;
@@ -70,7 +70,8 @@ export const api = {
   settings: () => invoke<Settings>("settings"),
   settingsSet: (key: string, value: string | null) => invoke("settings_set", { key, value }),
   nexusStatus: () => invoke<NexusStatus>("nexus_status"),
-  nexusLogin: () => invoke<SessionCapture>("nexus_login"),
+  nexusLogin: (force = false) => invoke<SessionCapture>("nexus_login", { force }),
+  nexusRenew: () => invoke<SessionCapture>("nexus_renew"),
   nexusSessionRefresh: () => invoke<SessionCapture>("nexus_session_refresh"),
   nexusSessionClear: () => invoke("nexus_session_clear"),
   uaPing: (userAgent: string) => invoke("ua_ping", { userAgent }),

@@ -16,6 +16,8 @@ FOMODs, placement and verification.
 3. **Install in dependency order, in batches**: `loom_nexus_install_many` with
    frameworks first (SKSE plugins, Address Library, MCM, etc.), then content.
    Give each item its `expect` name. Batches of 10 to 20 keep results readable.
+   One batch downloads a few archives at a time and installs in list order.
+   Keep each batch together.
 4. **Read the batch result.** For each mod: `status`, `installed.fomod`
    (`guessed` groups), `warnings`, `installed.contents`. Act only on failures
    and guesses that matter.

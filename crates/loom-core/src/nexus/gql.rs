@@ -374,35 +374,66 @@ pub fn mod_details(domain: &str, game_id: u64, mod_id: u64) -> Result<ModDetails
         .map_err(|_| Error::invalid(format!("Nexus Mods has no mod {mod_id} in {domain}")))?;
     let summary = node.base.into_summary(domain);
     let tags = node.tags.into_iter().map(|t| t.name).filter(|s| !s.is_empty()).collect();
+    let (requirements, dlc_requirements) = split_requirements(domain, node.requirements);
+    Ok(ModDetails { summary, description: node.description, tags, requirements, dlc_requirements })
+}
+
+/// Requirements only, without the mod's README. A download warns from this:
+/// the description is large and the requirement list is what the caller needs.
+pub fn requirements(domain: &str, game_id: u64, mod_id: u64) -> Result<(Vec<ModRequirement>, Vec<DlcRequirement>)> {
+    let v = post(
+        "query($modId: ID!, $gameId: ID!) {
+           mod(modId: $modId, gameId: $gameId) {
+             modRequirements {
+               dlcRequirements { gameExpansion { id name } notes }
+               nexusRequirements(offset: 0, count: 100) {
+                 nodes { modId modName externalRequirement url notes }
+               }
+             }
+           }
+         }",
+        &json!({ "modId": mod_id.to_string(), "gameId": game_id.to_string() }),
+    )?;
+    let page = v.pointer("/data/mod").cloned().unwrap_or(Value::Null);
+    if page.is_null() {
+        return Err(Error::invalid(format!("Nexus Mods has no mod {mod_id} in {domain}")));
+    }
+    let reqs = match page.get("modRequirements") {
+        Some(Value::Null) | None => None,
+        Some(v) => {
+            Some(serde_json::from_value(v.clone()).map_err(|e| Error::Network(format!("Nexus requirements: {e}")))?)
+        }
+    };
+    Ok(split_requirements(domain, reqs))
+}
+
+fn split_requirements(domain: &str, reqs: Option<RequirementsNode>) -> (Vec<ModRequirement>, Vec<DlcRequirement>) {
     let mut requirements = Vec::new();
     let mut dlc_requirements = Vec::new();
-    if let Some(reqs) = node.requirements {
-        for d in reqs.dlc {
-            dlc_requirements.push(DlcRequirement {
-                id: d.expansion.id.into_u64().to_string(),
-                name: d.expansion.name,
-                notes: d.notes.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+    let Some(reqs) = reqs else { return (requirements, dlc_requirements) };
+    for d in reqs.dlc {
+        dlc_requirements.push(DlcRequirement {
+            id: d.expansion.id.into_u64().to_string(),
+            name: d.expansion.name,
+            notes: d.notes.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+        });
+    }
+    if let Some(page) = reqs.nexus {
+        for r in page.nodes {
+            let mid = r.mod_id.map(BigInt::into_u64).filter(|id| *id > 0);
+            let url = r.url.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).or_else(|| {
+                (!r.external).then(|| mid.map(|id| format!("https://www.nexusmods.com/{domain}/mods/{id}"))).flatten()
+            });
+            requirements.push(ModRequirement {
+                mod_id: mid,
+                name: r.name,
+                external: r.external,
+                url,
+                notes: r.notes.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
             });
         }
-        if let Some(page) = reqs.nexus {
-            for r in page.nodes {
-                let mid = r.mod_id.map(BigInt::into_u64).filter(|id| *id > 0);
-                let url = r.url.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).or_else(|| {
-                    (!r.external)
-                        .then(|| mid.map(|id| format!("https://www.nexusmods.com/{domain}/mods/{id}")))
-                        .flatten()
-                });
-                requirements.push(ModRequirement {
-                    mod_id: mid,
-                    name: r.name,
-                    external: r.external,
-                    url,
-                    notes: r.notes.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
-                });
-            }
-        }
     }
-    Ok(ModDetails { summary, description: node.description, tags, requirements, dlc_requirements })
+    (requirements, dlc_requirements)
 }
 
 /// A mod's file list, newest uploads last (as the API returns them).

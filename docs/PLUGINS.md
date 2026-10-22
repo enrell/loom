@@ -85,7 +85,7 @@ Only `format = "plugins-txt"` exists today (Bethesda-style).
 
 | Key | |
 |---|---|
-| `plugins_file`, `loadorder_file` | Path templates: `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%`, `%DOCUMENTS%`, `%MYGAMES%`, `{game}`. |
+| `plugins_file`, `loadorder_file` | Path templates: `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%`, `%DOCUMENTS%`, `%MYGAMES%`, `{game}`. For Skyrim SE, name the Steam folder (`Skyrim Special Edition`); Loom writes `Skyrim Special Edition GOG` or `Skyrim Special Edition EPIC` when that is the installed store. |
 | `extensions` | Plugin file extensions. |
 | `star_prefix` | `*Name.esp` marks active entries (Skyrim SE, Fallout 4, Starfield). |
 | `implicit` | Always loaded first, never written. |

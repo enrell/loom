@@ -144,6 +144,26 @@ impl Cdp {
             .unwrap_or_default())
     }
 
+    /// Stores one cookie for every `nexusmods.com` host. `value` is never
+    /// included in an error.
+    pub fn set_cookie(&mut self, name: &str, value: &str) -> Result<()> {
+        let result = self.send(
+            "Network.setCookie",
+            json!({
+                "name": name,
+                "value": value,
+                "domain": ".nexusmods.com",
+                "path": "/",
+                "secure": true,
+                "sameSite": "None",
+            }),
+        )?;
+        if result.get("success").and_then(Value::as_bool) != Some(true) {
+            return Err(Error::Network(format!("the browser refused to store the {name} cookie")));
+        }
+        Ok(())
+    }
+
     fn write(&mut self, text: &str) -> Result<()> {
         self.sock
             .send(Message::Text(text.into()))

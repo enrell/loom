@@ -18,7 +18,8 @@ machine-readable output; `--home <dir>` or `LOOM_HOME` selects another library.
 | `loom doctor <game>` | problems with fixes |
 | `loom profile list / new / switch / remove <game>` | profiles |
 | `loom nexus status / search / info / files / download` | Nexus Mods (`download --expect "Name" --choice …`) |
-| `loom nexus login [--timeout secs] [--browser <exe>] [--keep-open]` | sign in on a real browser and save the session; opens a window for the user to sign in |
+| `loom nexus login [--timeout secs] [--browser <exe>] [--keep-open] [--force]` | sign in on a real browser and save the session. A saved account refreshes Cloudflare's clearance instead; the password form opens only if that account is signed out. `--force` opens the form anyway |
+| `loom nexus renew [--timeout secs] [--browser <exe>] [--keep-open]` | new Cloudflare clearance from the saved account. No password form. A check in the guest window is a click, not a password |
 | `loom nexus install-many <game> <list.json>` | install several mods from `[{"mod_id": 266, "expect": "Name"}, …]` |
 | `loom downloads list / clean <game>` | archives in the downloads folder; free the space |
 | `loom nxm <link>` | download an `nxm://` link |

@@ -19,6 +19,7 @@ export const toolsPage: Page = {
         <div class="body">
           <div class="title">${esc(t.name)}</div>
           <div class="desc">${esc(t.description)}</div>
+          ${t.homepage ? `<a class="tool-link" href="${esc(t.homepage)}" data-get="${esc(t.homepage)}">${esc(t.homepage)}</a>` : ""}
           ${t.found ? `<div class="t3 mono ellipsis" style="margin-top:4px" title="${esc(t.found)}">${esc(t.found)}</div>` : ""}
         </div>
         ${t.found ? `<button class="btn primary" data-run="${esc(t.id)}"${state.running ? " disabled" : ""}>${icon("play", "sm")}Run</button>`
@@ -39,7 +40,10 @@ export const toolsPage: Page = {
         toolsPage.render(el);
       }
     }));
-    el.querySelectorAll<HTMLElement>("[data-get]").forEach((b) => b.addEventListener("click", () => openUrl(b.dataset.get!)));
+    el.querySelectorAll<HTMLElement>("[data-get]").forEach((b) => b.addEventListener("click", (e) => {
+      e.preventDefault();
+      openUrl(b.dataset.get!);
+    }));
     el.querySelector("#to-plugins")?.addEventListener("click", () => go("plugins"));
   },
 };

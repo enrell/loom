@@ -149,7 +149,7 @@ fn extract_external(archive: &Path, dest: &Path, only: Option<&str>) -> Result<(
     let archive = std::path::absolute(archive).ctx(|| format!("resolving {}", archive.display()))?;
     let mut tried = Vec::new();
     for (exe, args) in extractors(&archive, dest, only) {
-        match Command::new(&exe).args(&args).output() {
+        match hidden(&exe).args(&args).output() {
             Err(_) => tried.push(exe.display().to_string()),
             Ok(out) if out.status.success() => return Ok(()),
             Ok(out) => {
@@ -168,6 +168,23 @@ fn extract_external(archive: &Path, dest: &Path, only: Option<&str>) -> Result<(
         if cfg!(windows) { " (`winget install 7zip.7zip`)" } else { "" },
         tried.join(", ")
     )))
+}
+
+/// 7-Zip and tar are console programs. From the desktop app, a normal spawn
+/// opens a terminal for the whole extraction. `CREATE_NO_WINDOW` keeps it hidden;
+/// stdout and stderr are still captured.
+fn hidden(exe: &Path) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new(exe);
+        cmd.creation_flags(0x0800_0000);
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new(exe)
+    }
 }
 
 /// Removes symlinks/junctions: a mod is plain files.

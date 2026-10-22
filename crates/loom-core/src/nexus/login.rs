@@ -5,6 +5,10 @@
 //! DevTools protocol. A guest window is required: a normal throwaway profile
 //! on this kind of PC imports the Windows account's Nexus session by itself.
 //!
+//! [`renew`] replays the saved account cookies into that same guest window
+//! and loads the site, so Cloudflare can mint a new `cf_clearance` without a
+//! password. The sign-in form is only for an account that is actually signed out.
+//!
 //! A real browser is what makes this dependable: Cloudflare mints
 //! `cf_clearance` during an ordinary page load, and the embedded webview often
 //! had not finished before Loom gave up.
@@ -54,6 +58,8 @@ pub struct Login {
     pub live: bool,
     /// True when this ran in WSL and the Windows build did the work.
     pub delegated: bool,
+    /// True when the saved account was reused and no password was asked for.
+    pub renewed: bool,
 }
 
 /// How the caller wants the browser to behave.
@@ -65,12 +71,23 @@ pub struct Options {
     pub browser: Option<PathBuf>,
     /// Leave the browser open at the end, for a retry in the same window.
     pub keep_open: bool,
+    /// Open the sign-in form even when an account is already saved.
+    /// A clearance refresh never asks for the password; this is how a
+    /// different account is signed in.
+    pub force: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { timeout: Duration::from_secs(360), browser: None, keep_open: false }
+        Self { timeout: Duration::from_secs(360), browser: None, keep_open: false, force: false }
     }
+}
+
+/// The account cookie is still in the jar, but the account page says nobody
+/// is signed in. Callers that were only refreshing a clearance should ask the
+/// user to sign in; [`crate::nexus::Loom::nexus_login`] does that itself.
+pub fn account_signed_out(err: &Error) -> bool {
+    matches!(err, Error::Invalid(message) if message.contains("saved Nexus account is signed out"))
 }
 
 /// Signs in and returns the session. The caller saves it.
@@ -78,9 +95,39 @@ pub fn capture(opts: &Options) -> Result<Session> {
     // The browser has to be a Windows one, and its debugging port only listens
     // on the Windows loopback. Inside WSL, let the Windows build do the work.
     if crate::wsl::inside() {
-        return from_wsl(opts);
+        return from_wsl(opts, "login");
     }
+    run_browser(opts, |browser, port| capture_with(browser, port, opts))
+}
 
+/// Mints a new Cloudflare clearance from the saved account cookies. Does not
+/// open the sign-in form. Fails with [`account_signed_out`] when the account
+/// itself is no longer signed in.
+pub fn renew(opts: &Options, cookie_header: &str) -> Result<Session> {
+    if crate::wsl::inside() {
+        return from_wsl(opts, "renew");
+    }
+    let planted = cookies_to_plant(cookie_header)?;
+    run_browser(opts, |browser, port| renew_with(browser, port, opts, &planted))
+}
+
+/// Account cookies worth putting into a fresh guest window.
+///
+/// `cf_clearance` and `__cf_bm` are left out: those are the cookies that
+/// expired, and planting a dead clearance stops the browser from being issued
+/// a new one. The header's values are not logged.
+pub(crate) fn cookies_to_plant(header: &str) -> Result<Vec<(String, String)>> {
+    let planted: Vec<(String, String)> = parse_header(header)
+        .into_iter()
+        .filter(|(name, value)| !value.is_empty() && !matches!(name.as_str(), "cf_clearance" | "__cf_bm"))
+        .collect();
+    if !planted.iter().any(|(name, _)| name == "nexusmods_session") {
+        return Err(Error::invalid("saved Nexus cookies have no account session; sign in with `loom nexus login`"));
+    }
+    Ok(planted)
+}
+
+fn run_browser<T>(opts: &Options, body: impl FnOnce(&mut Browser, u16) -> Result<T>) -> Result<T> {
     let exe = match &opts.browser {
         Some(p) => p.clone(),
         None => find_browser().ok_or_else(|| {
@@ -101,7 +148,7 @@ pub fn capture(opts: &Options) -> Result<Session> {
 
     let port = free_port()?;
     let mut browser = Browser::launch(&exe, &profile, port)?;
-    let outcome = capture_with(&mut browser, port, opts);
+    let outcome = body(&mut browser, port);
 
     if opts.keep_open {
         // Hand the window to the user and stop owning it. The profile goes with
@@ -117,7 +164,8 @@ pub fn capture(opts: &Options) -> Result<Session> {
 }
 
 /// Signs in through `loom.exe`, for the copy of Loom running inside WSL.
-fn from_wsl(opts: &Options) -> Result<Session> {
+/// `command` is `login` or `renew`.
+fn from_wsl(opts: &Options, command: &str) -> Result<Session> {
     let exe = windows_loom().ok_or_else(|| {
         Error::Invalid(
             "signing in needs a Windows browser, and its debugging port is not reachable from \
@@ -127,12 +175,16 @@ fn from_wsl(opts: &Options) -> Result<Session> {
         )
     })?;
     let mut cmd = Command::new(&exe);
-    cmd.arg("nexus").arg("login").arg("--timeout").arg(opts.timeout.as_secs().to_string());
+    cmd.arg("nexus").arg(command).arg("--timeout").arg(opts.timeout.as_secs().to_string());
     if let Some(b) = &opts.browser {
         cmd.arg("--browser").arg(b);
     }
     if opts.keep_open {
         cmd.arg("--keep-open");
+    }
+    // `renew` has no password form to force open. Only login understands this.
+    if opts.force && command == "login" {
+        cmd.arg("--force");
     }
     // The Windows side reports what it captured; relay it so the user sees the
     // same progress they would from a Windows terminal.
@@ -144,7 +196,7 @@ fn from_wsl(opts: &Options) -> Result<Session> {
         .map_err(|e| Error::Network(format!("could not run {}: {e}", exe.display())))?;
     if !status.success() {
         return Err(Error::Network(format!(
-            "{} nexus login failed (exit {})",
+            "{} nexus {command} failed (exit {})",
             exe.display(),
             status.code().unwrap_or(-1)
         )));
@@ -408,7 +460,67 @@ fn capture_with(browser: &mut Browser, port: u16, opts: &Options) -> Result<Sess
         |cdp| Ok(has_clearance_cookie(cdp)? && !on_challenge(cdp)),
         "Cloudflare issuing a clearance",
     );
+    finish_session(&mut cdp, "the sign-in did not produce a session cookie")
+}
 
+fn renew_with(browser: &mut Browser, port: u16, opts: &Options, planted: &[(String, String)]) -> Result<Session> {
+    let mut cdp = connect(browser, port, Duration::from_secs(30))?;
+    cdp.send("Page.enable", json!({}))?;
+    cdp.send("Network.enable", json!({}))?;
+    cdp.send("Runtime.enable", json!({}))?;
+    cdp.send("Browser.setDownloadBehavior", json!({ "behavior": "deny" }))?;
+
+    note(
+        "a guest window opened; your own browser is untouched. Renewing Cloudflare's clearance \
+         with the saved Nexus account — if a check appears, complete it in that window. There is \
+         no password to type",
+    );
+    for (name, value) in planted {
+        cdp.set_cookie(name, value)?;
+    }
+    note(&format!("loading {CLEARANCE_PAGE}"));
+    cdp.send("Page.navigate", json!({ "url": CLEARANCE_PAGE }))?;
+    dismiss_consent(&mut cdp);
+    // A dead clearance was not planted, so a real browser gets a new one when
+    // Cloudflare challenges. A trusted browser may load the page with no
+    // challenge at all; either way, stop once the interstitial is gone.
+    if let Err(e) = wait_described(&mut cdp, opts.timeout, &mut page_ready, where_it_is, "the site to finish loading") {
+        if matches!(e, Error::Network(_)) || on_challenge(&mut cdp) {
+            return Err(e);
+        }
+    }
+
+    cdp.send("Page.navigate", json!({ "url": ACCOUNT_PAGE }))?;
+    match wait_for(
+        &mut cdp,
+        Duration::from_secs(30),
+        |cdp| Ok(account_signed_in(cdp)),
+        "the account page to confirm the saved sign-in",
+    ) {
+        Ok(()) => {}
+        Err(e @ Error::Network(_)) => return Err(e),
+        Err(_) => {
+            return Err(Error::invalid("the saved Nexus account is signed out; sign in again with `loom nexus login`"));
+        }
+    }
+    note("the saved account is still signed in");
+
+    if !has_clearance_cookie(&mut cdp)? {
+        note(&format!("loading {CLEARANCE_PAGE}"));
+        cdp.send("Page.navigate", json!({ "url": CLEARANCE_PAGE }))?;
+        dismiss_consent(&mut cdp);
+        let _ = wait_for(
+            &mut cdp,
+            Duration::from_secs(25),
+            |cdp| Ok(has_clearance_cookie(cdp)? && !on_challenge(cdp)),
+            "Cloudflare issuing a clearance",
+        );
+    }
+    finish_session(&mut cdp, "the renewed session has no account cookie")
+}
+
+/// Reads the user agent and the Nexus cookies after a page has settled.
+fn finish_session(cdp: &mut Cdp, missing_session: &str) -> Result<Session> {
     let user_agent = cdp
         .eval("navigator.userAgent")
         .ok()
@@ -418,7 +530,7 @@ fn capture_with(browser: &mut Browser, port: u16, opts: &Options) -> Result<Sess
 
     let cookies = usable(&cdp.cookies()?);
     if !cookies.iter().any(|c| c.name == "nexusmods_session") {
-        return Err(Error::Network("the sign-in did not produce a session cookie".into()));
+        return Err(Error::Network(missing_session.into()));
     }
     if user_agent.is_empty() {
         return Err(Error::Network("could not read the browser's user agent; the clearance is bound to it".into()));
@@ -430,6 +542,27 @@ fn capture_with(browser: &mut Browser, port: u16, opts: &Options) -> Result<Sess
         has_clearance: cookies.iter().any(|c| c.name == "cf_clearance"),
         user_agent,
     })
+}
+
+/// The games page has loaded and is not sitting on a Cloudflare interstitial.
+fn page_ready(cdp: &mut Cdp) -> Result<bool> {
+    if on_challenge(cdp) {
+        return Ok(false);
+    }
+    let href = cdp
+        .eval("location.href")
+        .ok()
+        .and_then(|v| v.get("value").and_then(|v| v.as_str()).map(str::to_owned))
+        .unwrap_or_default();
+    if href.is_empty() || href == "about:blank" {
+        return Ok(false);
+    }
+    let ready = cdp
+        .eval("document.readyState === 'complete'")
+        .ok()
+        .and_then(|v| v.get("value").and_then(Value::as_bool))
+        .unwrap_or(false);
+    Ok(ready)
 }
 
 /// Tells the user what is happening: this waits on a person, for minutes.
@@ -789,10 +922,30 @@ mod tests {
             has_clearance: session.has_clearance,
             live: true,
             delegated: false,
+            renewed: false,
         })
         .unwrap();
         assert!(report.contains("cf_clearance"));
         assert!(!report.contains("secret-value"), "cookie values must never be reported");
+    }
+
+    #[test]
+    fn renewal_plants_the_account_and_drops_dead_clearance() {
+        let header = "cf_clearance=old; __cf_bm=old; nexusmods_session=account; nexusmods_session_refresh=keep";
+        let planted = cookies_to_plant(header).unwrap();
+        let names: Vec<&str> = planted.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["nexusmods_session", "nexusmods_session_refresh"]);
+        assert!(planted.iter().all(|(_, value)| value != "old"));
+    }
+
+    #[test]
+    fn renewal_without_an_account_cookie_refuses() {
+        let err = cookies_to_plant("cf_clearance=old").unwrap_err();
+        assert!(account_signed_out(&Error::invalid(
+            "the saved Nexus account is signed out; sign in again with `loom nexus login`"
+        )));
+        assert!(!account_signed_out(&err));
+        assert!(!err.to_string().contains("old"));
     }
 
     #[test]

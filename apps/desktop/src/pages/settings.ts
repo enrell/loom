@@ -28,11 +28,15 @@ export const settingsPage: Page = {
           <div><div class="label" id="acct-title">${s.nexus_session_set || s.nexus_api_key_set ? "Checking…" : "Not signed in"}</div><div class="help" id="acct-help"></div></div>
         </div>
         <div class="ctl">
-          ${s.nexus_session_set ? `<button class="btn" id="session-refresh" title="Check whether Cloudflare still accepts the saved session">${icon("refresh")}Refresh</button><button class="btn ghost danger" id="session-clear">Sign out</button>`
+          ${s.nexus_session_set ? `<button class="btn" id="session-refresh" title="If Cloudflare is refusing the saved session, open a guest window and ask for a new clearance. No password.">${icon("refresh")}Refresh</button><button class="btn ghost danger" id="session-clear">Sign out</button>`
             : `<button class="btn primary" id="session-connect">${icon("login")}Sign in</button>`}
         </div>
       </div>
-      ${s.nexus_session_set ? `<div class="setting"><div><div class="label">Switch account</div><div class="help">Opens a guest browser window. Sign in there. Your own browser and saved passwords are not used.</div></div><div class="ctl"><button class="btn" id="session-connect">${icon("login")}Sign in again</button></div></div>` : ""}
+      ${s.nexus_session_set || s.nexus_api_key_set ? `<div class="setting">
+        <div><div class="label">Adult images</div><div class="help">Mods Nexus marks as adult stay blurred in Browse until you turn this on. The 18+ mark stays.</div></div>
+        <div class="ctl"><span class="switch${s.show_adult_images ? " on" : ""}" id="adult-switch" role="switch" aria-checked="${s.show_adult_images ? "true" : "false"}" title="Show adult images"></span></div>
+      </div>` : ""}
+      ${s.nexus_session_set ? `<div class="setting"><div><div class="label">Switch account</div><div class="help">Opens the sign-in form in a guest window, even though an account is already saved. Your own browser and saved passwords are not used.</div></div><div class="ctl"><button class="btn" id="session-switch">${icon("login")}Sign in again</button></div></div>` : ""}
       <form class="setting" id="nexus-form">
         <div><div class="label">Personal API key</div><div class="help">Optional, for Premium accounts. Find it on nexusmods.com under Site preferences, API keys.</div></div>
         <div class="ctl">
@@ -81,23 +85,34 @@ export const settingsPage: Page = {
       if (signing) return;
       signing = true;
       busy(button, async () => {
-        const r = await attempt(() => api.nexusLogin());
+        const r = await attempt(() => api.nexusLogin(button.id === "session-switch"));
         if (!r) return;
         resetNexusStatus();
-        toast(
-          r.live ? "Signed in. Downloads are ready." : "Signed in, but Cloudflare refused the session just now. Try again.",
-          r.live ? "ok" : "info",
-          r.live ? 4500 : 9000,
-        );
+        const text = r.renewed
+          ? (r.live ? "Cloudflare clearance refreshed. Downloads are ready." : "The account is still signed in, but Cloudflare refused the session just now. Try again.")
+          : (r.live ? "Signed in. Downloads are ready." : "Signed in, but Cloudflare refused the session just now. Try again.");
+        toast(text, r.live ? "ok" : "info", r.live ? 4500 : 9000);
         settingsPage.render(el);
       }).finally(() => { signing = false; });
     };
-    el.querySelectorAll<HTMLElement>("#session-connect").forEach((b) => b.addEventListener("click", () => signIn(b)));
+    el.querySelectorAll<HTMLElement>("#session-connect, #session-switch").forEach((b) => b.addEventListener("click", () => signIn(b)));
     const refresh = el.querySelector<HTMLElement>("#session-refresh");
     refresh?.addEventListener("click", () => busy(refresh, async () => {
-      const r = await attempt(() => api.nexusSessionRefresh());
+      const probe = await attempt(() => api.nexusSessionRefresh());
+      if (!probe) return;
+      if (probe.live) {
+        toast("The saved session is still accepted", "ok", 4500);
+        return;
+      }
+      const r = await attempt(() => api.nexusRenew());
       if (!r) return;
-      toast(r.live ? "The saved session is still accepted" : "Cloudflare is refusing the saved session. Sign in again.", r.live ? "ok" : "info", r.live ? 4500 : 8000);
+      resetNexusStatus();
+      toast(
+        r.live ? "Cloudflare clearance refreshed. Downloads are ready." : "Cloudflare did not accept the renewed session. Try again.",
+        r.live ? "ok" : "info",
+        r.live ? 4500 : 8000,
+      );
+      settingsPage.render(el);
     }));
     el.querySelector("#session-clear")?.addEventListener("click", async () => {
       try {
@@ -131,5 +146,15 @@ export const settingsPage: Page = {
       settingsPage.render(el);
     });
     el.querySelector("#key-clear")?.addEventListener("click", async () => { await attempt(() => api.settingsSet("nexus_api_key", null)); resetNexusStatus(); settingsPage.render(el); });
+    const adult = el.querySelector<HTMLElement>("#adult-switch");
+    adult?.addEventListener("click", async () => {
+      const next = !adult.classList.contains("on");
+      adult.classList.toggle("on", next);
+      adult.setAttribute("aria-checked", String(next));
+      if ((await attempt(() => api.settingsSet("show_adult_images", next ? "true" : "false"))) === undefined) {
+        adult.classList.toggle("on", !next);
+        adult.setAttribute("aria-checked", String(!next));
+      }
+    });
   },
 };

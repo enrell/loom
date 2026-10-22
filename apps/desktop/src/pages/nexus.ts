@@ -3,7 +3,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type NexusFile, type NexusModPage, type NexusModSummary, type NexusSearch, type NexusStatus } from "../api";
 import { bbcode } from "../bbcode";
-import { ago, compact, debounce, esc, size } from "../dom";
+import { ago, compact, debounce, errorText, esc, size, toast } from "../dom";
 import { icon } from "../icons";
 import { go, refreshTitle } from "../shell";
 import { installedFromNexus, state, type Page } from "../state";
@@ -16,6 +16,10 @@ let query = "";
 let results: { game: string; query: string; data: NexusSearch } | null = null;
 const pages = new Map<string, NexusModPage>();
 let status: NexusStatus | null = null;
+/** A Nexus account is saved, so the adult-image switch may be shown. */
+let accountSaved = false;
+/** Account is saved and the user turned the blur off. */
+let revealAdult = false;
 let readmeOpen = false;
 let showOld = false;
 let host: HTMLElement | null = null;
@@ -85,10 +89,38 @@ export function resetNexusStatus(): void {
   status = null;
 }
 
+async function loadAdultPref(): Promise<void> {
+  const s = await api.settings().catch(() => null);
+  accountSaved = !!(s && (s.nexus_session_set || s.nexus_api_key_set));
+  revealAdult = accountSaved && !!s?.show_adult_images;
+}
+
+function blurAdult(adult: boolean): boolean {
+  return adult && !revealAdult;
+}
+
+function adultToggle(): string {
+  if (!accountSaved) return "";
+  return `<button type="button" class="adult-toggle" id="adult-switch" role="switch" aria-checked="${revealAdult}" title="Adult images stay blurred until you turn this on"><span class="switch${revealAdult ? " on" : ""}"></span>Show adult images</button>`;
+}
+
+function bindAdultToggle(el: HTMLElement): void {
+  el.querySelector("#adult-switch")?.addEventListener("click", async () => {
+    const next = !revealAdult;
+    try {
+      await api.settingsSet("show_adult_images", next ? "true" : "false");
+      revealAdult = next;
+      if (root) void nexusPage.render(root);
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+  });
+}
+
 function tile(m: NexusModSummary, installed: boolean): string {
   return `
     <button class="tile-mod" data-mod="${m.mod_id}" title="${esc(m.name)}">
-      <div class="shot${m.adult ? " adult" : ""}">
+      <div class="shot${blurAdult(m.adult) ? " adult" : ""}">
         ${m.thumbnail ? `<img src="${esc(m.thumbnail)}" loading="lazy" alt="" onerror="this.remove()">` : ""}
         ${m.thumbnail ? "" : `<div class="noimg">${icon("box", "xl")}</div>`}
         ${installed ? `<span class="flag chip ok">${icon("check")}Installed</span>` : m.adult ? `<span class="flag chip">18+</span>` : ""}
@@ -106,15 +138,18 @@ function tile(m: NexusModSummary, installed: boolean): string {
 
 async function renderSearch(el: HTMLElement): Promise<void> {
   const game = state.game;
+  await loadAdultPref();
   el.innerHTML = `
     <div class="browse-bar">
       <label class="search">${icon("search")}<input class="input" id="nq" placeholder="${game ? `Search ${esc(state.overview?.name.replace(/^The Elder Scrolls V: /, "") ?? "")} mods` : "Search mods"}" value="${esc(query)}" spellcheck="false" ${game ? "" : "disabled"}><kbd>Ctrl F</kbd></label>
       <span class="t3 num" id="ncount"></span>
       <span class="spacer"></span>
+      ${adultToggle()}
       <button class="btn ghost" id="to-web" title="Open nexusmods.com inside Loom">${icon("world")}Website</button>
     </div>
     <div class="scroll" id="nres"></div>`;
   el.querySelector("#to-web")!.addEventListener("click", () => openNexus(webHome()));
+  bindAdultToggle(el);
   const box = el.querySelector<HTMLElement>("#nres")!;
   if (!game || !state.overview?.nexus_domain) {
     box.innerHTML = `<div class="empty">${icon("world-search", "xl")}<h3>${game ? "This game isn't on Nexus Mods" : "Add a game to browse its mods"}</h3><p>${game ? "Its plugin doesn't name a Nexus Mods domain. You can still use the website." : "Browse shows mods for the selected game."}</p></div>`;
@@ -171,16 +206,19 @@ function fileButton(p: NexusModPage, f: NexusFile, primary: boolean, signedIn: b
 async function renderMod(el: HTMLElement, id: number): Promise<void> {
   const game = state.game!;
   const key = `${game}:${id}`;
+  await loadAdultPref();
   el.innerHTML = `
     <div class="browse-bar">
       <button class="btn ghost" id="back">${icon("arrow-left")}Back</button>
       <span class="spacer"></span>
+      ${adultToggle()}
       <button class="btn ghost" id="web" title="Open this page on nexusmods.com inside Loom">${icon("world")}Open on the website</button>
     </div>
     <div class="scroll" id="nmod"><div class="loading" style="padding-left:24px">${icon("loader", "spin")}Loading the mod page…</div></div>`;
   const url = `https://www.nexusmods.com/${state.overview?.nexus_domain}/mods/${id}`;
   el.querySelector("#back")!.addEventListener("click", () => show({ kind: "search" }));
   el.querySelector("#web")!.addEventListener("click", () => openNexus(url));
+  bindAdultToggle(el);
   const box = el.querySelector<HTMLElement>("#nmod")!;
   let p = pages.get(key);
   const signedIn = (await nexusStatus())?.mode !== "none";
@@ -208,7 +246,7 @@ async function renderMod(el: HTMLElement, id: number): Promise<void> {
   box.innerHTML = `
     <div class="mod-page">
       <div style="min-width:0">
-        ${m.picture ?? m.thumbnail ? `<div class="mod-hero"><img src="${esc(m.picture ?? m.thumbnail)}" alt="" onerror="this.parentElement.remove()"${m.adult ? ' style="filter:blur(18px)"' : ""}></div>` : ""}
+        ${m.picture ?? m.thumbnail ? `<div class="mod-hero${blurAdult(m.adult) ? " adult" : ""}"><img src="${esc(m.picture ?? m.thumbnail)}" alt="" onerror="this.parentElement.remove()"></div>` : ""}
         <h2>${esc(m.name)}</h2>
         <div class="stats" style="font-size:13px;margin-top:8px">
           <span>${icon("user")}${esc(m.author ?? "Unknown")}</span>

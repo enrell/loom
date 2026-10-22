@@ -49,7 +49,9 @@ echo "==> app desktop (Tauri)"
 cd "$REPO/apps/desktop"
 npm run build
 cd src-tauri
-cargo xwin build --release --target "$TARGET"
+# custom-protocol: sem isso o binário abre a URL de dev (localhost:1420) em vez
+# do frontend embutido e a janela mostra ERR_CONNECTION_REFUSED.
+cargo xwin build --release --target "$TARGET" --features tauri/custom-protocol
 stage "target/$TARGET/release/loom-desktop.exe" "target/release/loom-desktop.exe"
 
 echo

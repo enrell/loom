@@ -168,7 +168,9 @@ impl Loom {
         }
         let mut instance = game.instance.clone();
         instance.path = path;
-        write_toml(&self.game_dir(id).join("instance.toml"), &instance)
+        // `game()` handed back the path this process sees. Store the Windows
+        // form when the library is shared, same as `add_game`.
+        write_toml(&self.game_dir(id).join("instance.toml"), &instance.stored())
     }
 
     /// Forgets a game. Mods and profiles are deleted only with `purge`.

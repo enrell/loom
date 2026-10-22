@@ -43,7 +43,10 @@ description says a specific file is needed.
    requirements first.
 4. `loom_nexus_download` with `expect` set to the mod's name, or
    `loom_nexus_install_many` for a list. With `expect` Loom refuses a mod whose
-   page title doesn't match, before downloading anything.
+   page title doesn't match, before downloading anything. The result's
+   `dependencies` lists required mods that are missing, disabled, outside
+   Nexus, or DLC. A missing one carries the Nexus name and mod id: a plugin
+   file is often not named after the mod. Install those, then continue.
 5. `loom_load_order_sort` once at the end, then the doctor loop
    (`references/doctor.md`).
 

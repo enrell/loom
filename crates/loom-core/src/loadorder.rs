@@ -16,6 +16,7 @@ use crate::error::{Context, Error, Result};
 use crate::fsx;
 use crate::library::Game;
 use crate::paths::{expand, find_ci_path};
+use crate::runtime::Store;
 
 pub const PROFILE_PLUGINS: &str = "plugins.txt";
 
@@ -203,7 +204,8 @@ impl Game {
         };
         let order = self.load_order()?;
         let mut written = Vec::new();
-        let plugins_file = expand(&spec.plugins_file, Some(self.root()))?;
+        let store = self.runtime().store;
+        let plugins_file = expand(&apply_store_folder(self.id(), &spec.plugins_file, store), Some(self.root()))?;
         let lines: String = order
             .iter()
             .filter(|p| !p.implicit)
@@ -220,7 +222,7 @@ impl Game {
             self.apply_timestamps(&order)?;
         }
         if let Some(lo) = &spec.loadorder_file {
-            let path = expand(lo, Some(self.root()))?;
+            let path = expand(&apply_store_folder(self.id(), lo, store), Some(self.root()))?;
             let all = order.iter().fold(String::new(), |mut acc, p| {
                 acc.push_str(&p.name);
                 acc.push_str("\r\n");
@@ -272,6 +274,53 @@ impl Game {
         }
         Ok(())
     }
+}
+
+/// Skyrim Special Edition keeps `Plugins.txt` in a different AppData folder
+/// per store. The plugin template names the Steam folder; this rewrites that
+/// one directory to the folder the installed game actually reads. A template
+/// that already names another store's folder is rewritten too, so a GOG path
+/// left in the file still follows a Steam install. Other games are unchanged.
+pub(crate) fn apply_store_folder(game_id: &str, template: &str, store: Option<Store>) -> String {
+    let Some(store) = store else {
+        return template.to_string();
+    };
+    if game_id != "skyrimse" {
+        return template.to_string();
+    }
+    let Some((var, sep, parts)) = split_template(template) else {
+        return template.to_string();
+    };
+    let Some(component) = parts.first().copied() else {
+        return template.to_string();
+    };
+    let base = component.strip_suffix(" GOG").or_else(|| component.strip_suffix(" EPIC")).unwrap_or(component);
+    if base != "Skyrim Special Edition" {
+        return template.to_string();
+    }
+    let folder = match store {
+        Store::Steam => base.to_string(),
+        Store::Gog => format!("{base} GOG"),
+        Store::Epic => format!("{base} EPIC"),
+    };
+    if folder == component {
+        return template.to_string();
+    }
+    let mut out = format!("{var}{sep}{folder}");
+    if parts.len() > 1 {
+        out.push(sep);
+        out.push_str(&parts[1..].join(&sep.to_string()));
+    }
+    out
+}
+
+fn split_template(template: &str) -> Option<(&str, char, Vec<&str>)> {
+    let idx = template.find(['/', '\\'])?;
+    let sep = template[idx..].chars().next()?;
+    let var = &template[..idx];
+    let rest = &template[idx + sep.len_utf8()..];
+    let parts: Vec<&str> = rest.split(['/', '\\']).filter(|c| !c.is_empty()).collect();
+    Some((var, sep, parts))
 }
 
 /// `implicit`, then the entries of `implicit_file` (if it exists).
@@ -469,6 +518,28 @@ mod tests {
         assert_eq!(h.masters, ["Skyrim.esm", "Update.esm"]);
         assert!(h.master_flag && h.light_flag);
         assert!(parse_tes4(b"NOPE").is_none());
+    }
+
+    #[test]
+    fn skyrim_load_order_folder_follows_the_store() {
+        let steam = "%LOCALAPPDATA%/Skyrim Special Edition/Plugins.txt";
+        let gog = "%LOCALAPPDATA%/Skyrim Special Edition GOG/Plugins.txt";
+        let epic = "%LOCALAPPDATA%\\Skyrim Special Edition EPIC\\loadorder.txt";
+        assert_eq!(apply_store_folder("skyrimse", steam, Some(Store::Gog)), gog);
+        assert_eq!(
+            apply_store_folder("skyrimse", steam, Some(Store::Epic)),
+            "%LOCALAPPDATA%/Skyrim Special Edition EPIC/Plugins.txt"
+        );
+        assert_eq!(apply_store_folder("skyrimse", steam, Some(Store::Steam)), steam);
+        assert_eq!(apply_store_folder("skyrimse", gog, Some(Store::Gog)), gog);
+        assert_eq!(apply_store_folder("skyrimse", gog, Some(Store::Steam)), steam);
+        assert_eq!(
+            apply_store_folder("skyrimse", epic, Some(Store::Gog)),
+            "%LOCALAPPDATA%\\Skyrim Special Edition GOG\\loadorder.txt"
+        );
+        assert_eq!(apply_store_folder("skyrimse", steam, None), steam);
+        assert_eq!(apply_store_folder("fallout4", steam, Some(Store::Gog)), steam);
+        assert_eq!(apply_store_folder("skyrimse", "{game}/Plugins.txt", Some(Store::Gog)), "{game}/Plugins.txt");
     }
 
     #[test]

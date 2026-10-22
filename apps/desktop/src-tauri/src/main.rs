@@ -28,6 +28,8 @@ const NEXUS_HOME: &str = "https://www.nexusmods.com/games";
 static NEXUS_SHOWN: AtomicBool = AtomicBool::new(false);
 /// Logs the "session refused" line once per refusal, not every minute.
 static NEXUS_WARNED: AtomicBool = AtomicBool::new(false);
+/// One clearance renewal per refusal. Reset when a probe passes again.
+static NEXUS_RENEW_TRIED: AtomicBool = AtomicBool::new(false);
 
 struct App {
     home: PathBuf,
@@ -248,6 +250,10 @@ async fn plugin_remove(app: State<'_, App>, id: String) -> Res<bool> {
 
 // ---------------------------------------------------------------- settings
 
+fn truthy(value: &str) -> bool {
+    matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")
+}
+
 #[tauri::command]
 async fn settings(app: State<'_, App>) -> Res<Value> {
     let l = loom(&app)?;
@@ -258,6 +264,7 @@ async fn settings(app: State<'_, App>) -> Res<Value> {
         "marketplace": l.config.marketplace.clone().unwrap_or_else(|| loom_core::marketplace::DEFAULT.into()),
         "mount_available": loom_core::launch::mount_available(),
         "agents_wizard_seen": l.config.agents_wizard_seen,
+        "show_adult_images": l.config.show_adult_images,
         "home": l.home(),
     }))
 }
@@ -272,6 +279,9 @@ async fn settings_set(app: State<'_, App>, key: String, value: Option<String>) -
         "nexus_user_agent" => l.config.nexus_user_agent = v,
         "launch_mode" => l.config.launch_mode = v.filter(|m| m != "auto"),
         "marketplace" => l.config.marketplace = v,
+        "show_adult_images" => {
+            l.config.show_adult_images = v.as_deref().is_some_and(truthy);
+        }
         _ => return Err(format!("unknown setting {key}")),
     }
     l.save_config().map_err(s)
@@ -523,17 +533,46 @@ async fn nexus_status(app: State<'_, App>) -> Res<Value> {
 /// `nexusmods_session` while nobody is logged in. The user agent saved here
 /// is the guest window's, which is the one the cookies were issued to.
 #[tauri::command]
-async fn nexus_login(app: State<'_, App>) -> Res<Value> {
+async fn nexus_login(app: State<'_, App>, force: Option<bool>) -> Res<Value> {
     let home = app.home.clone();
     blocking(move || {
         let mut l = Loom::open(&home).map_err(s)?;
-        let done = l.nexus_login(&loom_core::nexus::login::Options::default()).map_err(s)?;
+        let opts = loom_core::nexus::login::Options {
+            force: force.unwrap_or(false),
+            ..loom_core::nexus::login::Options::default()
+        };
+        let done = l.nexus_login(&opts).map_err(s)?;
         Ok(json!({
             "cookies": done.names.len(),
             "names": done.names,
             "has_session": true,
             "has_cf": done.has_clearance,
             "live": done.live,
+            "renewed": done.renewed,
+        }))
+    })
+    .await
+}
+
+/// Asks Cloudflare for a new clearance with the saved account. Does not open
+/// the sign-in form.
+#[tauri::command]
+async fn nexus_renew(app: State<'_, App>) -> Res<Value> {
+    let home = app.home.clone();
+    blocking(move || {
+        let l = Loom::open(&home).map_err(s)?;
+        let opts = loom_core::nexus::login::Options {
+            timeout: Duration::from_secs(90),
+            ..loom_core::nexus::login::Options::default()
+        };
+        let done = l.nexus_renew(&opts).map_err(s)?;
+        Ok(json!({
+            "cookies": done.names.len(),
+            "names": done.names,
+            "has_session": true,
+            "has_cf": done.has_clearance,
+            "live": done.live,
+            "renewed": true,
         }))
     })
     .await
@@ -570,8 +609,9 @@ async fn nexus_session_refresh(app: State<'_, App>) -> Res<Value> {
     .await
 }
 
-/// Probes the saved session once a minute. A refusal is logged once; signing
-/// in again is what replaces the cookies. Skipped while the Nexus page is showing.
+/// Probes the saved session once a minute. A refusal opens a guest window
+/// once and asks Cloudflare for a new clearance with the saved account.
+/// The sign-in form is not shown here. Skipped while the Nexus page is showing.
 async fn warm_tick(home: &std::path::Path) {
     if NEXUS_SHOWN.load(Ordering::Relaxed) {
         return;
@@ -582,7 +622,27 @@ async fn warm_tick(home: &std::path::Path) {
         .unwrap_or(false);
     if warm {
         NEXUS_WARNED.store(false, Ordering::Relaxed);
+        NEXUS_RENEW_TRIED.store(false, Ordering::Relaxed);
         return;
+    }
+    if !NEXUS_RENEW_TRIED.swap(true, Ordering::Relaxed) {
+        let renew_home = home.to_owned();
+        let renewed = blocking(move || {
+            let loom = Loom::open(&renew_home).map_err(s)?;
+            let opts = loom_core::nexus::login::Options {
+                timeout: Duration::from_secs(90),
+                ..loom_core::nexus::login::Options::default()
+            };
+            loom.nexus_renew(&opts).map(|done| done.live).map_err(s)
+        })
+        .await
+        .unwrap_or(false);
+        if renewed {
+            eprintln!("nexus-warm: Cloudflare clearance refreshed");
+            NEXUS_WARNED.store(false, Ordering::Relaxed);
+            NEXUS_RENEW_TRIED.store(false, Ordering::Relaxed);
+            return;
+        }
     }
     if !NEXUS_WARNED.swap(true, Ordering::Relaxed) {
         eprintln!("nexus-warm: Cloudflare is refusing the saved session; sign in again in Settings");
@@ -706,6 +766,7 @@ fn main() {
             browser_eval,
             nexus_status,
             nexus_login,
+            nexus_renew,
             nexus_session_clear,
             nexus_session_refresh,
             ua_ping,

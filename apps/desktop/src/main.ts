@@ -16,7 +16,11 @@ const MOCK = import.meta.env.MODE === "mock";
 const listen: typeof tauriListen = MOCK ? (mockListen as unknown as typeof tauriListen) : tauriListen;
 
 interface Progress { url: string; done: number; total: number | null }
-interface Finished { url: string; error?: string; result?: { game: string; archive: string; installed?: { name: string } } }
+interface Finished {
+  url: string;
+  error?: string;
+  result?: { game: string; archive: string; installed?: { name: string }; dependencies?: { message: string }[] };
+}
 
 const ARCHIVE = /\.(zip|7z|rar)$/i;
 
@@ -70,6 +74,8 @@ async function boot(): Promise<void> {
     }
     if (e.payload.error) toast(e.payload.error, "error");
     else toast(installed ? `Installed ${installed}` : "Downloaded", "ok");
+    const deps = e.payload.result?.dependencies ?? [];
+    if (deps.length) toast(deps.map((d) => d.message).join("\n"), "info", 12000);
     await refreshSidebar();
     rerender();
     if (state.page === "mods") renderPage();

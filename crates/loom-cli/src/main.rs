@@ -86,7 +86,7 @@ enum Command {
     /// Nexus Mods: search, file listings, downloads.
     #[command(subcommand)]
     Nexus(NexusCmd),
-    /// Read or change settings (nexus_api_key, nexus_cookies, nexus_user_agent, openvfs_dir, launch_mode, marketplace, tool_paths).
+    /// Read or change settings (nexus_api_key, nexus_cookies, nexus_user_agent, openvfs_dir, launch_mode, marketplace, tool_paths, show_adult_images).
     #[command(subcommand)]
     Config(ConfigCmd),
     /// Connect AI coding agents (Claude Code, Codex, Cursor, …) to Loom: MCP server + skill.
@@ -347,7 +347,9 @@ enum NexusCmd {
     /// Whether Nexus Mods downloads are ready (API key or captured session).
     Status,
     /// Sign in to Nexus Mods in a real browser and save the session, so
-    /// downloads work without the desktop app.
+    /// downloads work without the desktop app. When an account is already
+    /// saved, refreshes Cloudflare's clearance instead, and opens the sign-in
+    /// form only if that account is signed out.
     Login {
         /// How long to wait for you to sign in.
         #[arg(long, default_value_t = 360)]
@@ -356,6 +358,22 @@ enum NexusCmd {
         #[arg(long)]
         browser: Option<PathBuf>,
         /// Leave the browser open afterwards, to sign in again in that window.
+        #[arg(long)]
+        keep_open: bool,
+        /// Open the sign-in form even when an account is already saved.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Refresh Cloudflare's clearance with the saved Nexus account. Does not
+    /// open the sign-in form; use `nexus login` when that account is signed out.
+    Renew {
+        /// How long to wait if Cloudflare shows a check.
+        #[arg(long, default_value_t = 90)]
+        timeout: u64,
+        /// A browser to use instead of looking for Edge or Chrome.
+        #[arg(long)]
+        browser: Option<PathBuf>,
+        /// Leave the browser open afterwards.
         #[arg(long)]
         keep_open: bool,
     },
@@ -997,15 +1015,23 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                 lines.extend(s.problem.clone());
                 Out::new(&s, lines.join("\n"))
             }
-            NexusCmd::Login { timeout, browser, keep_open } => {
+            NexusCmd::Login { timeout, browser, keep_open, force } => {
                 let opts = loom_core::nexus::login::Options {
                     timeout: std::time::Duration::from_secs(timeout),
                     browser,
                     keep_open,
+                    force,
                 };
                 let done = loom.nexus_login(&opts)?;
-                let mut lines =
-                    vec![format!("signed in: {} cookies saved ({})", done.names.len(), done.names.join(", "))];
+                let mut lines = vec![if done.renewed {
+                    format!(
+                        "refreshed the Cloudflare clearance; the saved account was still signed in ({} cookies: {})",
+                        done.names.len(),
+                        done.names.join(", ")
+                    )
+                } else {
+                    format!("signed in: {} cookies saved ({})", done.names.len(), done.names.join(", "))
+                }];
                 if done.delegated {
                     lines.push("the Windows build did the sign-in; Loom shares its library".into());
                 }
@@ -1024,6 +1050,31 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                             .to_owned(),
                     );
                 }
+                Out::new(&done, lines.join("\n"))
+            }
+            NexusCmd::Renew { timeout, browser, keep_open } => {
+                let opts = loom_core::nexus::login::Options {
+                    timeout: std::time::Duration::from_secs(timeout),
+                    browser,
+                    keep_open,
+                    force: false,
+                };
+                let done = loom.nexus_renew(&opts)?;
+                let mut lines = vec![format!(
+                    "refreshed the Cloudflare clearance; the saved account was still signed in ({} cookies: {})",
+                    done.names.len(),
+                    done.names.join(", ")
+                )];
+                if done.delegated {
+                    lines.push("the Windows build did the renewal; Loom shares its library".into());
+                }
+                lines.push(if done.live {
+                    "verified: the session passes Cloudflare right now".to_owned()
+                } else {
+                    "warning: Cloudflare did not accept the renewed session. Downloads to \
+                     www.nexusmods.com may be refused — try `loom nexus login`."
+                        .to_owned()
+                });
                 Out::new(&done, lines.join("\n"))
             }
             NexusCmd::Search { game, query, count } => {
@@ -1110,7 +1161,14 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                 let text = results
                     .iter()
                     .map(|r| match (&r.installed, &r.error) {
-                        (Some(i), _) => format!("installed  {:<8} {} ({} files)", r.mod_id, i.name, i.files),
+                        (Some(i), _) => {
+                            let mut line = format!("installed  {:<8} {} ({} files)", r.mod_id, i.name, i.files);
+                            for d in &r.dependencies {
+                                line.push_str("\n           ");
+                                line.push_str(&d.message);
+                            }
+                            line
+                        }
                         (None, e) => format!("{:<10} {:<8} {}", r.status, r.mod_id, e.as_deref().unwrap_or("")),
                     })
                     .collect::<Vec<_>>()
@@ -1162,10 +1220,14 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                         id.ok_or_else(|| Error::invalid("missing <mod_id> (pass `<game> <mod_id>` or a mod URL)"))?;
                     loom.nexus_download_with(&target, mod_id, file_id, &opts, &mut progress)?
                 };
-                let text = match &r.installed {
+                let mut text = match &r.installed {
                     Some(i) => format!("downloaded {} and installed {} ({})", r.archive.display(), i.name, r.via),
                     None => format!("downloaded {} ({})", r.archive.display(), r.via),
                 };
+                for d in &r.dependencies {
+                    text.push_str("\n  ");
+                    text.push_str(&d.message);
+                }
                 Out::new(&r, text)
             }
         },
@@ -1295,6 +1357,7 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                         c.launch_mode = (value != "auto").then_some(value);
                     }
                     "tool_paths" => c.tool_paths = std::env::split_paths(&value).collect(),
+                    "show_adult_images" => c.show_adult_images = truthy(&value),
                     _ => return Err(Error::invalid(format!("unknown setting {key:?}"))),
                 }
                 loom.save_config()?;
@@ -1302,6 +1365,10 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
             }
         },
     })
+}
+
+fn truthy(value: &str) -> bool {
+    matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")
 }
 
 /// What an install did, for people: where files went and what a FOMOD asked.
