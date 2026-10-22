@@ -384,6 +384,30 @@ enum NexusCmd {
         query: Vec<String>,
         #[arg(long, default_value_t = 10)]
         count: usize,
+        /// Only mods in this category ("Armour", "Patches", …).
+        #[arg(long)]
+        category: Option<String>,
+        /// Only mods with at least this many downloads.
+        #[arg(long)]
+        min_downloads: Option<u64>,
+        /// Only mods with at least this many endorsements.
+        #[arg(long)]
+        min_endorsements: Option<u64>,
+        /// Only mods updated in the last N days.
+        #[arg(long)]
+        updated: Option<u64>,
+        /// Only mods in this language ("English").
+        #[arg(long)]
+        language: Option<String>,
+        /// Only mods with an update file.
+        #[arg(long)]
+        updates: bool,
+        /// How to order: endorsements, relevance, downloads, updated, created, name.
+        #[arg(long, default_value = "endorsements")]
+        sort: String,
+        /// Leave adult content out.
+        #[arg(long)]
+        no_adult: bool,
     },
     /// A Nexus mod's current files, rated against the game's version.
     Files {
@@ -1077,9 +1101,47 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                 });
                 Out::new(&done, lines.join("\n"))
             }
-            NexusCmd::Search { game, query, count } => {
+            NexusCmd::Search {
+                game,
+                query,
+                count,
+                category,
+                min_downloads,
+                min_endorsements,
+                updated,
+                language,
+                updates,
+                sort,
+                no_adult,
+            } => {
                 let query = query.join(" ");
-                let found = loom.nexus_search(&game, &query, count)?;
+                let filter = loom_core::nexus::SearchFilter {
+                    query: Some(query.clone()),
+                    category,
+                    adult: if no_adult { Some(false) } else { None },
+                    min_downloads,
+                    min_endorsements,
+                    updated_after: updated.map(|d| {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs() as i64;
+                        (now - d as i64 * 86400).max(0)
+                    }),
+                    created_after: None,
+                    language,
+                    has_updates: if updates { Some(true) } else { None },
+                    sort: match sort.as_str() {
+                        "relevance" => loom_core::nexus::SearchSort::Relevance,
+                        "downloads" => loom_core::nexus::SearchSort::Downloads,
+                        "updated" => loom_core::nexus::SearchSort::Updated,
+                        "created" => loom_core::nexus::SearchSort::Created,
+                        "name" => loom_core::nexus::SearchSort::Name,
+                        _ => loom_core::nexus::SearchSort::Endorsements,
+                    },
+                    offset: None,
+                };
+                let found = loom.nexus_search_filtered(&game, &filter, count)?;
                 let text = if found.mods.is_empty() {
                     format!("no mods match {query:?} in {game}")
                 } else {

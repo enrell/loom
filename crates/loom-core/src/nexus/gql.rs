@@ -262,25 +262,188 @@ impl BigInt {
 
 const MOD_FIELDS: &str = "modId name version author summary downloads endorsements adultContent updatedAt modCategory { name } thumbnailLargeUrl pictureUrl";
 
-/// Searches a game's mods by name (`""` = every mod), best-endorsed first.
-/// Returns `(total matches, page of results)`.
-pub fn search(domain: &str, query: &str, count: usize) -> Result<(u64, Vec<ModSummary>)> {
+/// How a Nexus search is narrowed down.
+///
+/// The fields mirror the filters the Nexus Mods website offers: a category, a
+/// language, adult content, download and endorsement counts, and when the mod
+/// was created or updated. A field left empty means "no opinion".
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchFilter {
+    /// Free text, matched against the mod's name.
+    pub query: Option<String>,
+    /// A sub-category name ("Armour", "Patches", …).
+    pub category: Option<String>,
+    /// `Some(false)` hides adult content, `Some(true)` keeps only it.
+    pub adult: Option<bool>,
+    /// Only mods with at least this many downloads.
+    pub min_downloads: Option<u64>,
+    /// Only mods with at least this many endorsements.
+    pub min_endorsements: Option<u64>,
+    /// Unix seconds: only mods updated at or after this.
+    pub updated_after: Option<i64>,
+    /// Unix seconds: only mods created at or after this.
+    pub created_after: Option<i64>,
+    /// A language name ("English").
+    pub language: Option<String>,
+    /// Only mods with an update file.
+    pub has_updates: Option<bool>,
+    /// How the results are ordered.
+    pub sort: SearchSort,
+    /// How many results to skip, for "load more".
+    pub offset: Option<usize>,
+}
+
+/// The order of the results of a Nexus search.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSort {
+    /// Most endorsed first, the site's default.
+    #[default]
+    Endorsements,
+    /// Best match for the search text.
+    Relevance,
+    /// Most downloaded first.
+    Downloads,
+    /// Most unique downloads first.
+    UniqueDownloads,
+    /// Most recently updated first.
+    Updated,
+    /// Most recently created first.
+    Created,
+    /// Name, A to Z.
+    Name,
+}
+
+/// Which list of counts a facet request is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Facet {
+    /// The mod's sub-category ("Armour", "Patches", …).
+    Category,
+    /// The mod's language ("English", "German", …).
+    Language,
+}
+
+/// How many mods have a facet value.
+#[derive(Debug, Clone, Serialize)]
+pub struct FacetCount {
+    pub value: String,
+    pub count: u64,
+}
+
+#[derive(Deserialize)]
+struct FacetNode {
+    facet: String,
+    value: String,
+    count: u64,
+}
+
+/// The GraphQL filter for a search.
+///
+/// `with_category` and `with_language` say whether the category and the
+/// language take part: the facet counts need them out of the way, because
+/// each list is counted without its own filter.
+fn filter_json(domain: &str, f: &SearchFilter, with_category: bool, with_language: bool) -> Value {
     let mut filter = json!({ "gameDomainName": [{ "value": domain }] });
-    if !query.trim().is_empty() {
-        filter["name"] = json!([{ "value": query.trim(), "op": "WILDCARD" }]);
+    if let Some(q) = f.query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+        filter["name"] = json!([{ "value": q, "op": "WILDCARD" }]);
     }
+    if with_category && let Some(c) = f.category.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        filter["categoryName"] = json!([{ "value": c }]);
+    }
+    if let Some(a) = f.adult {
+        filter["adultContent"] = json!([{ "value": a }]);
+    }
+    if let Some(d) = f.min_downloads {
+        filter["downloads"] = json!([{ "value": d, "op": "GTE" }]);
+    }
+    if let Some(e) = f.min_endorsements {
+        filter["endorsements"] = json!([{ "value": e, "op": "GTE" }]);
+    }
+    if let Some(u) = f.updated_after {
+        filter["updatedAt"] = json!([{ "value": u.to_string(), "op": "GTE" }]);
+    }
+    if let Some(c) = f.created_after {
+        filter["createdAt"] = json!([{ "value": c.to_string(), "op": "GTE" }]);
+    }
+    if with_language && let Some(l) = f.language.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+        filter["languageName"] = json!([{ "value": l, "op": "WILDCARD" }]);
+    }
+    if let Some(h) = f.has_updates {
+        filter["hasUpdated"] = json!([{ "value": h }]);
+    }
+    filter
+}
+
+/// The GraphQL order for a search.
+fn sort_json(sort: SearchSort) -> Value {
+    let (field, direction) = match sort {
+        SearchSort::Endorsements => ("endorsements", "DESC"),
+        SearchSort::Relevance => ("relevance", "DESC"),
+        SearchSort::Downloads => ("downloads", "DESC"),
+        SearchSort::UniqueDownloads => ("uniqueDownloads", "DESC"),
+        SearchSort::Updated => ("updatedAt", "DESC"),
+        SearchSort::Created => ("createdAt", "DESC"),
+        SearchSort::Name => ("name", "ASC"),
+    };
+    json!([{ field: { "direction": direction } }])
+}
+
+/// Searches a game's mods by name (`""` = every mod), best-endorsed first
+/// unless the filter says otherwise. Returns `(total matches, page of
+/// results)`.
+pub fn search(domain: &str, filter: &SearchFilter, count: usize) -> Result<(u64, Vec<ModSummary>)> {
     let v = post(
         &format!(
-            "query($filter: ModsFilter, $sort: [ModsSort!], $count: Int) {{
-               list: mods(filter: $filter, sort: $sort, count: $count) {{ totalCount nodes {{ {MOD_FIELDS} }} }}
+            "query($filter: ModsFilter, $sort: [ModsSort!], $count: Int, $offset: Int) {{
+               list: mods(filter: $filter, sort: $sort, count: $count, offset: $offset) {{
+                 totalCount nodes {{ {MOD_FIELDS} }}
+               }}
              }}"
         ),
-        &json!({ "filter": filter, "sort": [{ "endorsements": { "direction": "DESC" } }], "count": count }),
+        &json!({
+            "filter": filter_json(domain, filter, true, true),
+            "sort": sort_json(filter.sort),
+            "count": count,
+            "offset": filter.offset.unwrap_or(0),
+        }),
     )?;
     let total = v.pointer("/data/list/totalCount").and_then(Value::as_u64).unwrap_or(0);
     let nodes: Vec<Node> = serde_json::from_value(v.pointer("/data/list/nodes").cloned().unwrap_or_default())
         .map_err(|e| Error::Network(format!("Nexus search: {e}")))?;
     Ok((total, nodes.into_iter().map(|n| n.into_summary(domain)).collect()))
+}
+
+/// How many mods each category or language has, under the filter.
+///
+/// The counts ignore the filter's own category (or language), so the panel can
+/// show how many mods each choice would bring. `hint` is a category name the
+/// API accepts, used when no category is chosen: without it the API has no
+/// category to count.
+pub fn facets(domain: &str, filter: &SearchFilter, facet: Facet, hint: &str) -> Result<Vec<FacetCount>> {
+    let (filter, args) = match facet {
+        Facet::Category => {
+            let value = filter.category.as_deref().map(str::trim).filter(|c| !c.is_empty()).unwrap_or(hint);
+            (filter_json(domain, filter, false, true), json!({ "gameDomainName": [domain], "categoryName": [value] }))
+        }
+        Facet::Language => {
+            let value = filter.language.as_deref().map(str::trim).filter(|l| !l.is_empty()).unwrap_or("English");
+            (filter_json(domain, filter, true, false), json!({ "gameDomainName": [domain], "languageName": [value] }))
+        }
+    };
+    let v = post(
+        "query($filter: ModsFilter, $facets: ModsFacet, $count: Int) {
+           list: mods(filter: $filter, facets: $facets, count: $count) { facets { facet value count } }
+         }",
+        &json!({ "filter": filter, "facets": args, "count": 1 }),
+    )?;
+    let nodes: Vec<FacetNode> = serde_json::from_value(v.pointer("/data/list/facets").cloned().unwrap_or_default())
+        .map_err(|e| Error::Network(format!("Nexus facets: {e}")))?;
+    let want = match facet {
+        Facet::Category => "categoryName",
+        Facet::Language => "languageName",
+    };
+    Ok(nodes.into_iter().filter(|n| n.facet == want).map(|n| FacetCount { value: n.value, count: n.count }).collect())
 }
 
 /// One mod by id (name, version, author, …).
@@ -452,4 +615,70 @@ pub fn files(domain: &str, game_id: u64, mod_id: u64) -> Result<Vec<ModFile>> {
         return Err(Error::invalid(format!("Nexus mod {mod_id} in {domain} has no files")));
     }
     Ok(nodes.into_iter().map(FileNode::into_file).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filter_of(f: &SearchFilter) -> Value {
+        filter_json("skyrimspecialedition", f, true, true)
+    }
+
+    #[test]
+    fn an_empty_filter_asks_for_the_whole_game() {
+        let f = filter_of(&SearchFilter::default());
+        assert_eq!(f["gameDomainName"][0]["value"], "skyrimspecialedition");
+        assert_eq!(f.as_object().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_filters_reach_the_api_in_its_own_words() {
+        let f = filter_of(&SearchFilter {
+            query: Some(" skyui ".into()),
+            category: Some("Armour".into()),
+            adult: Some(false),
+            min_downloads: Some(1000),
+            min_endorsements: Some(50),
+            updated_after: Some(1_700_000_000),
+            created_after: Some(1_600_000_000),
+            language: Some("English".into()),
+            has_updates: Some(true),
+            ..Default::default()
+        });
+        assert_eq!(f["name"][0]["value"], "skyui");
+        assert_eq!(f["name"][0]["op"], "WILDCARD");
+        assert_eq!(f["categoryName"][0]["value"], "Armour");
+        assert_eq!(f["adultContent"][0]["value"], false);
+        assert_eq!(f["downloads"][0]["value"], 1000);
+        assert_eq!(f["downloads"][0]["op"], "GTE");
+        assert_eq!(f["endorsements"][0]["value"], 50);
+        assert_eq!(f["updatedAt"][0]["value"], "1700000000");
+        assert_eq!(f["createdAt"][0]["value"], "1600000000");
+        assert_eq!(f["languageName"][0]["value"], "English");
+        assert_eq!(f["hasUpdated"][0]["value"], true);
+    }
+
+    #[test]
+    fn a_facet_count_leaves_its_own_filter_out() {
+        let f = SearchFilter {
+            query: Some("skyui".into()),
+            category: Some("Armour".into()),
+            language: Some("English".into()),
+            ..Default::default()
+        };
+        let categories = filter_json("skyrimspecialedition", &f, false, true);
+        assert!(categories.get("categoryName").is_none());
+        assert_eq!(categories["languageName"][0]["value"], "English");
+        let languages = filter_json("skyrimspecialedition", &f, true, false);
+        assert!(languages.get("languageName").is_none());
+        assert_eq!(languages["categoryName"][0]["value"], "Armour");
+    }
+
+    #[test]
+    fn the_order_is_the_one_the_user_picked() {
+        assert_eq!(sort_json(SearchSort::Endorsements)[0]["endorsements"]["direction"], "DESC");
+        assert_eq!(sort_json(SearchSort::Name)[0]["name"]["direction"], "ASC");
+        assert_eq!(sort_json(SearchSort::Updated)[0]["updatedAt"]["direction"], "DESC");
+    }
 }

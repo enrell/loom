@@ -39,6 +39,9 @@ description says a specific file is needed.
    once; if it fails again, stop and tell the user.
 2. `loom_nexus_search` (game id, query) to find the mod and its id. **Ids come
    from search results, not from memory**; a wrong id installs a different mod.
+   The search takes filters too (`category`, `language`, `min_downloads`,
+   `min_endorsements`, `updated_days`, `has_updates`, `adult`, `sort`), the
+   same ones the desktop app's Browse page offers.
 3. `loom_nexus_mod` (URL, or `game` + `mod_id`): README, requirements. Install
    requirements first.
 4. `loom_nexus_download` with `expect` set to the mod's name, or

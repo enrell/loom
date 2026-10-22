@@ -35,7 +35,7 @@ use crate::library::{Game, Loom};
 use crate::mods::{InstallOptions, ModMeta, NexusRef};
 use crate::runtime::{Fit, RuntimeInfo, Verdict, fit};
 
-pub use gql::{DlcRequirement, ModDetails, ModFile, ModRequirement, ModSummary};
+pub use gql::{DlcRequirement, FacetCount, ModDetails, ModFile, ModRequirement, ModSummary, SearchFilter, SearchSort};
 
 const API: &str = "https://api.nexusmods.com/v1";
 const API_UA: &str = concat!("Loom/", env!("CARGO_PKG_VERSION"));
@@ -418,6 +418,13 @@ pub struct SearchResults {
     pub mods: Vec<ModSummary>,
 }
 
+/// How many mods each category and each language has, under a filter.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SearchFacets {
+    pub categories: Vec<FacetCount>,
+    pub languages: Vec<FacetCount>,
+}
+
 /// One mod plus its file list.
 #[derive(Debug, Clone, Serialize)]
 pub struct ModFiles {
@@ -703,10 +710,30 @@ impl Loom {
 
     /// Searches Nexus Mods for mods of a set-up game, best-endorsed first.
     pub fn nexus_search(&self, game: &str, query: &str, count: usize) -> Result<SearchResults> {
+        let filter = SearchFilter { query: Some(query.to_owned()), ..Default::default() };
+        self.nexus_search_filtered(game, &filter, count)
+    }
+
+    /// Searches Nexus Mods for mods of a set-up game, narrowed by `filter`.
+    pub fn nexus_search_filtered(&self, game: &str, filter: &SearchFilter, count: usize) -> Result<SearchResults> {
         let game = self.game(game)?;
         let domain = nexus_domain(&game)?;
-        let (total, mods) = gql::search(&domain, query, count.clamp(1, 50))?;
+        let (total, mods) = gql::search(&domain, filter, count.clamp(1, 50))?;
         Ok(SearchResults { total, mods })
+    }
+
+    /// How many mods each category and each language has, under `filter`.
+    ///
+    /// The counts leave out the filter's own category (or language), so the
+    /// panel can say how many mods each choice would bring. `hint` is a
+    /// category name the API accepts, used when no category is chosen.
+    pub fn nexus_facets(&self, game: &str, filter: &SearchFilter, hint: &str) -> Result<SearchFacets> {
+        let game = self.game(game)?;
+        let domain = nexus_domain(&game)?;
+        let hint = if hint.trim().is_empty() { "Miscellaneous" } else { hint };
+        let categories = gql::facets(&domain, filter, gql::Facet::Category, hint)?;
+        let languages = gql::facets(&domain, filter, gql::Facet::Language, hint)?;
+        Ok(SearchFacets { categories, languages })
     }
 
     /// A Nexus mod's info and files.

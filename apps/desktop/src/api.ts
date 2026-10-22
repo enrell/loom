@@ -37,6 +37,16 @@ export interface NexusRequirement { mod_id?: number; name: string; external: boo
 export interface NexusDetails extends NexusModSummary { description: string; tags?: string[]; requirements?: NexusRequirement[]; dlc_requirements?: { id: string; name: string; notes?: string }[] }
 export interface NexusFile { file_id: number; uid: string; name: string; version?: string; category: string; file_name: string; size?: number; uploaded: number; downloads: number; primary: boolean; description?: string }
 export interface NexusSearch { total: number; mods: NexusModSummary[] }
+/** How many mods have a category or a language. */
+export interface NexusFacet { value: string; count: number }
+export interface NexusFacets { categories: NexusFacet[]; languages: NexusFacet[] }
+/** How the results of a search are narrowed and ordered. */
+export type NexusSortId = "endorsements" | "relevance" | "downloads" | "unique_downloads" | "updated" | "created" | "name";
+export interface NexusFilter {
+  query?: string; category?: string; adult?: boolean; min_downloads?: number; min_endorsements?: number;
+  updated_after?: number; created_after?: number; language?: string; has_updates?: boolean;
+  sort?: NexusSortId; offset?: number;
+}
 export interface NexusModPage { game: string; domain: string; mod_info: NexusDetails; files: NexusFile[] }
 export interface AgentResult { id: string; location: string; ok: boolean; error?: string; report?: { config_path: string; skill_path?: string; via_cli: boolean; backup?: string } }
 
@@ -81,7 +91,8 @@ export const api = {
   agentsExportSkill: (dir: string) => invoke<string>("agents_export_skill", { dir }),
   agentsWizardSeen: () => invoke("agents_wizard_seen"),
   nxmDownload: (url: string) => invoke("nxm_download", { url }),
-  nexusSearch: (game: string, query: string, count = 40) => invoke<NexusSearch>("nexus_search", { game, query, count }),
+  nexusSearch: (game: string, filter: NexusFilter, count = 40) => invoke<NexusSearch>("nexus_search", { game, filter, count }),
+  nexusFacets: (game: string, filter: NexusFilter, hint = "") => invoke<NexusFacets>("nexus_facets", { game, filter, hint }),
   nexusMod: (game: string, modId: number) => invoke<NexusModPage>("nexus_mod", { game, modId }),
   nexusUrlDownload: (key: string, url: string, fileId?: number) => invoke("nexus_url_download", { key, url, fileId: fileId ?? null }),
   takeNxm: () => invoke<string[]>("take_nxm"),

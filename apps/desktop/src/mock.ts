@@ -29,9 +29,57 @@ function syncConflicts(): void {
 /** The list order is the priority order. */
 const renumber = () => store.mods.forEach((m, i) => { m.priority = i; });
 
+interface MockNexusMod {
+  mod_id: number; name: string; author?: string; category?: string; downloads: number; endorsements: number;
+  adult: boolean; updated_at?: string; version?: string; summary?: string; thumbnail?: string; picture?: string; url: string;
+}
+interface MockNexusFilter {
+  query?: string; category?: string; adult?: boolean; min_downloads?: number; min_endorsements?: number;
+  updated_after?: number; created_after?: number; language?: string; has_updates?: boolean; sort?: string; offset?: number;
+}
+
+const MOCK_LANGUAGES = ["English", "German", "French", "Spanish", "Russian", "Japanese"];
+
+/** The recorded mods, narrowed by the filter the page asks for. */
+function mockMods(filter: MockNexusFilter): MockNexusMod[] {
+  const all = (data.nexus_search as { mods: MockNexusMod[] }).mods;
+  const q = (filter.query ?? "").toLowerCase();
+  return all.filter((m) => {
+    if (q && !`${m.name} ${m.author ?? ""} ${m.category ?? ""}`.toLowerCase().includes(q)) return false;
+    if (filter.category && m.category !== filter.category) return false;
+    if (filter.adult === false && m.adult) return false;
+    if (filter.adult === true && !m.adult) return false;
+    if (filter.min_downloads !== undefined && m.downloads < filter.min_downloads) return false;
+    if (filter.min_endorsements !== undefined && m.endorsements < filter.min_endorsements) return false;
+    return true;
+  });
+}
+
+/** The search the page asks for, with the page it asked for. */
+function nexusSearch(args: Record<string, unknown>): unknown {
+  const filter = (args.filter ?? {}) as MockNexusFilter;
+  const mods = mockMods(filter);
+  const offset = filter.offset ?? 0;
+  const count = (args.count as number | undefined) ?? 40;
+  return { total: mods.length, mods: mods.slice(offset, offset + count) };
+}
+
+/** How many mods each category and language has, for the filter panel. */
+function nexusFacets(): unknown {
+  const mods = mockMods({});
+  const counts = new Map<string, number>();
+  for (const m of mods) {
+    const c = m.category ?? "Miscellaneous";
+    counts.set(c, (counts.get(c) ?? 0) + 1);
+  }
+  return {
+    categories: [...counts].map(([value, count]) => ({ value, count })),
+    languages: MOCK_LANGUAGES.map((value, i) => ({ value, count: i === 0 ? mods.length : Math.max(0, mods.length - i * 3) })),
+  };
+}
+
 /** A few mod commands change the fixtures so the demo stays interactive. */
-function mutateMods(cmd: string, args: Record<string, unknown>): void {
-  if (cmd === "mod_set_enabled") {
+function mutateMods(cmd: string, args: Record<string, unknown>): void {  if (cmd === "mod_set_enabled") {
     const name = args.name as string;
     const mod = store.mods.find((m) => m.name === name);
     if (mod) mod.enabled = args.enabled as boolean;
@@ -56,6 +104,8 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
   if (cmd === "start_page") return (new URLSearchParams(location.search).get("page") ?? null) as T;
   if (cmd === "take_nxm") return [] as T;
   mutateMods(cmd, args ?? {});
+  if (cmd === "nexus_search") return nexusSearch(args ?? {}) as T;
+  if (cmd === "nexus_facets") return nexusFacets() as T;
   if (cmd in data) return structuredClone(data[cmd]) as T;
   // Every other mutation succeeds and changes nothing. Tauri resolves unit
   // commands with null (not undefined), which pages use to tell success from a

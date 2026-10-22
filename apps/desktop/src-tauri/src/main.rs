@@ -398,9 +398,29 @@ async fn nxm_download(app: State<'_, App>, handle: AppHandle, url: String) -> Re
 
 /// Searches a game's mods on Nexus Mods (anonymous GraphQL).
 #[tauri::command]
-async fn nexus_search(app: State<'_, App>, game: String, query: String, count: Option<usize>) -> Res<Value> {
+async fn nexus_search(
+    app: State<'_, App>,
+    game: String,
+    filter: Option<loom_core::nexus::SearchFilter>,
+    count: Option<usize>,
+) -> Res<Value> {
     let l = loom(&app)?;
-    blocking(move || json(l.nexus_search(&game, &query, count.unwrap_or(30)).map_err(s)?)).await
+    let filter = filter.unwrap_or_default();
+    blocking(move || json(l.nexus_search_filtered(&game, &filter, count.unwrap_or(30)).map_err(s)?)).await
+}
+
+/// How many mods each category and each language has, for the filter panel.
+#[tauri::command]
+async fn nexus_facets(
+    app: State<'_, App>,
+    game: String,
+    filter: Option<loom_core::nexus::SearchFilter>,
+    hint: Option<String>,
+) -> Res<Value> {
+    let l = loom(&app)?;
+    let filter = filter.unwrap_or_default();
+    let hint = hint.unwrap_or_default();
+    blocking(move || json(l.nexus_facets(&game, &filter, &hint).map_err(s)?)).await
 }
 
 /// A Nexus mod's page: README, requirements, tags and files.
@@ -755,6 +775,7 @@ fn main() {
             agents_wizard_seen,
             nxm_download,
             nexus_search,
+            nexus_facets,
             nexus_mod,
             nexus_url_download,
             take_nxm,

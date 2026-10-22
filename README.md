@@ -36,7 +36,7 @@ Uninstall Loom and nothing is left behind.
 
 | | |
 |---|---|
-| ![Browse Nexus Mods](docs/screenshots/nexus.png) **Browse Nexus Mods.** Search the whole catalog, most endorsed first. | ![A Nexus mod page](docs/screenshots/nexus-mod-12604.png) **Mod pages.** Description, requirements and files, with a warning when a requirement isn't installed. |
+| ![Browse Nexus Mods](docs/screenshots/nexus.png) **Browse Nexus Mods.** Search the whole catalog, most endorsed first, and narrow it down by category, language, downloads, endorsements and dates. | ![A Nexus mod page](docs/screenshots/nexus-mod-12604.png) **Mod pages.** Description, requirements and files, with a warning when a requirement isn't installed. |
 | ![Load order](docs/screenshots/order.png) **Load order.** Masters first, every plugin after its masters. | ![Plugins](docs/screenshots/plugins.png) **Game support.** Every game is a plugin; add or remove them here. |
 | ![Problems](docs/screenshots/problems.png) **Problems.** Each issue comes with a fix you can apply. | ![Tools](docs/screenshots/tools.png) **Tools.** Run editors and translators in the virtual view. |
 | ![Downloads](docs/screenshots/downloads.png) **Downloads.** Nexus downloads and their progress. | ![Settings](docs/screenshots/settings.png) **Settings.** Nexus account, launch mode, AI agents. |

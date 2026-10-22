@@ -1,19 +1,33 @@
-// Browse Nexus Mods natively (search, mod pages with README, requirements and
-// files, one-click install), with the real website one click away.
+// Browse Nexus Mods natively (search, filters, mod pages with README,
+// requirements and files, one-click install), with the real website one click
+// away.
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, type NexusFile, type NexusModPage, type NexusModSummary, type NexusSearch, type NexusStatus } from "../api";
+import { api, type NexusFacet, type NexusFacets, type NexusFile, type NexusModPage, type NexusModSummary, type NexusStatus } from "../api";
 import { bbcode } from "../bbcode";
-import { ago, compact, debounce, errorText, esc, size, toast } from "../dom";
+import { ago, compact, debounce, errorText, esc, menu, size, toast } from "../dom";
 import { icon } from "../icons";
+import { activeFilterCount, browseChips, matchesLocal, noBrowseFilter, sortLabel, SORTS, toApi, type BrowseFilter } from "../nexus-filter";
 import { go, refreshTitle } from "../shell";
 import { installedFromNexus, state, type Page } from "../state";
 import { downloadKey, percent, running, startModDownload } from "./downloads";
 
 type Mode = { kind: "search" } | { kind: "mod"; id: number } | { kind: "web"; url: string };
 
+/** How many mods a page of results holds. */
+const PAGE = 40;
+
 let mode: Mode = { kind: "search" };
-let query = "";
-let results: { game: string; query: string; data: NexusSearch } | null = null;
+let filter: BrowseFilter = noBrowseFilter();
+let filtersOpen = false;
+/** The counts the panel shows: how many mods each category and language has. */
+let facets: NexusFacets = { categories: [], languages: [] };
+/** The results loaded so far, and how many the whole search has. */
+let loaded: NexusModSummary[] = [];
+let total = 0;
+/** The game the results belong to, and the filter they were fetched with. */
+let loadedGame = "";
+/** The facet counts already fetched, and the search they belong to. */
+let facetsFor = { game: "", key: "" };
 const pages = new Map<string, NexusModPage>();
 let status: NexusStatus | null = null;
 /** A Nexus account is saved, so the adult-image switch may be shown. */
@@ -136,58 +150,251 @@ function tile(m: NexusModSummary, installed: boolean): string {
     </button>`;
 }
 
+/** One line of the facet list: a value, how many mods have it, whether it is picked. */
+function facetList(items: NexusFacet[], picked: string | null, kind: "category" | "language"): string {
+  if (!items.length) return `<div class="t3 facet-empty">Nothing to choose from</div>`;
+  const rows = items
+    .filter((f) => f.count > 0 || f.value === picked)
+    .map((f) => `<button class="facet-item${f.value === picked ? " on" : ""}" data-facet="${kind}" data-value="${esc(f.value)}" aria-pressed="${f.value === picked}" title="${esc(f.value)}"><span class="v">${esc(f.value)}</span><span class="n num">${compact(f.count)}</span></button>`)
+    .join("");
+  return `<button class="facet-item${picked ? "" : " on"}" data-facet="${kind}" data-value="" aria-pressed="${!picked}"><span class="v">All</span></button>${rows}`;
+}
+
 async function renderSearch(el: HTMLElement): Promise<void> {
   const game = state.game;
   await loadAdultPref();
+  const opts = <T extends string>(list: { id: T; label: string }[], picked: T) =>
+    list.map((o) => `<option value="${o.id}"${o.id === picked ? " selected" : ""}>${o.label}</option>`).join("");
+  const adultOptions = [{ id: "any" as const, label: "Show everything" }, { id: "hide" as const, label: "Hide adult content" }, { id: "only" as const, label: "Only adult content" }];
+  const countOptions = [{ id: "0", label: "Any" }, { id: "1000", label: "1,000+" }, { id: "10000", label: "10,000+" }, { id: "100000", label: "100,000+" }, { id: "1000000", label: "1,000,000+" }];
+  const dateOptions = [{ id: "any" as const, label: "Any time" }, { id: "week" as const, label: "This week" }, { id: "month" as const, label: "This month" }, { id: "year" as const, label: "This year" }];
+  const installedOptions = [{ id: "any" as const, label: "All" }, { id: "yes" as const, label: "Installed" }, { id: "no" as const, label: "Not installed" }];
+
   el.innerHTML = `
     <div class="browse-bar">
-      <label class="search">${icon("search")}<input class="input" id="nq" placeholder="${game ? `Search ${esc(state.overview?.name.replace(/^The Elder Scrolls V: /, "") ?? "")} mods` : "Search mods"}" value="${esc(query)}" spellcheck="false" ${game ? "" : "disabled"}><kbd>Ctrl F</kbd></label>
+      <label class="search">${icon("search")}<input class="input" id="nq" placeholder="${game ? `Search ${esc(state.overview?.name.replace(/^The Elder Scrolls V: /, "") ?? "")} mods` : "Search mods"}" value="${esc(filter.query)}" spellcheck="false" ${game ? "" : "disabled"}><kbd>Ctrl F</kbd></label>
+      <button class="btn" id="n-filters-btn" aria-expanded="${filtersOpen}" aria-controls="n-filters" title="Filter by category, language, downloads, endorsements and dates">${icon("filter")}Filters<span class="fcount" id="n-fbadge"></span></button>
+      <button class="btn ghost" id="n-sort" title="Sort the results">${icon("arrows-sort")}<span id="n-sort-label">${sortLabel(filter.sort)}</span></button>
       <span class="t3 num" id="ncount"></span>
       <span class="spacer"></span>
       ${adultToggle()}
       <button class="btn ghost" id="to-web" title="Open nexusmods.com inside Loom">${icon("world")}Website</button>
     </div>
+    <div class="browse-filters" id="n-filters" ${filtersOpen ? "" : "hidden"}>
+      <div class="facets">
+        <div class="facet">
+          <div class="facet-title">Category</div>
+          <div class="facet-list" id="n-cats"></div>
+        </div>
+        <div class="facet">
+          <div class="facet-title">Language</div>
+          <div class="facet-list" id="n-langs"></div>
+        </div>
+        <div class="facet-fields">
+          <label class="ffield"><span>Adult content</span><select class="input" id="f-adult">${opts(adultOptions, filter.adult)}</select></label>
+          <label class="ffield"><span>Downloads</span><select class="input" id="f-dl">${countOptions.map((o) => `<option value="${o.id}"${String(filter.minDownloads ?? 0) === o.id ? " selected" : ""}>${o.label}</option>`).join("")}</select></label>
+          <label class="ffield"><span>Endorsements</span><select class="input" id="f-end">${countOptions.map((o) => `<option value="${o.id}"${String(filter.minEndorsements ?? 0) === o.id ? " selected" : ""}>${o.label}</option>`).join("")}</select></label>
+          <label class="ffield"><span>Updated</span><select class="input" id="f-updated">${opts(dateOptions, filter.updated)}</select></label>
+          <label class="ffield"><span>Created</span><select class="input" id="f-created">${opts(dateOptions, filter.created)}</select></label>
+          <label class="ffield"><span>Status</span><select class="input" id="f-status">${opts([{ id: "any" as const, label: "Any" }, { id: "updates" as const, label: "Has updates" }], filter.hasUpdates ? "updates" : "any")}</select></label>
+          <label class="ffield"><span>Installed</span><select class="input" id="f-installed">${opts(installedOptions, filter.installed)}</select></label>
+          <label class="ffield"><span>Author</span><input class="input" id="f-author" placeholder="Name of the author" value="${esc(filter.author)}" spellcheck="false" title="Narrows the results already loaded"></label>
+        </div>
+      </div>
+      <div class="frow" id="n-chips"></div>
+    </div>
     <div class="scroll" id="nres"></div>`;
   el.querySelector("#to-web")!.addEventListener("click", () => openNexus(webHome()));
   bindAdultToggle(el);
   const box = el.querySelector<HTMLElement>("#nres")!;
+  const count = el.querySelector<HTMLElement>("#ncount")!;
+  const badge = el.querySelector<HTMLElement>("#n-fbadge")!;
+  const filtersBtn = el.querySelector<HTMLElement>("#n-filters-btn")!;
+  const panel = el.querySelector<HTMLElement>("#n-filters")!;
+  const cats = el.querySelector<HTMLElement>("#n-cats")!;
+  const langs = el.querySelector<HTMLElement>("#n-langs")!;
+  const chips = el.querySelector<HTMLElement>("#n-chips")!;
+  const sortLabelEl = el.querySelector<HTMLElement>("#n-sort-label")!;
+  const author = el.querySelector<HTMLInputElement>("#f-author")!;
+  let seq = 0;
+
   if (!game || !state.overview?.nexus_domain) {
     box.innerHTML = `<div class="empty">${icon("world-search", "xl")}<h3>${game ? "This game isn't on Nexus Mods" : "Add a game to browse its mods"}</h3><p>${game ? "Its plugin doesn't name a Nexus Mods domain. You can still use the website." : "Browse shows mods for the selected game."}</p></div>`;
     return;
   }
-  const input = el.querySelector<HTMLInputElement>("#nq")!;
-  const count = el.querySelector<HTMLElement>("#ncount")!;
-  let seq = 0;
-  const load = async (q: string) => {
-    const my = ++seq;
-    if (!(results && results.game === game && results.query === q)) {
-      box.innerHTML = `<div class="loading" style="padding-left:24px">${icon("loader", "spin")}${q ? `Searching for “${esc(q)}”…` : "Loading the most endorsed mods…"}</div>`;
-      try {
-        const data = await api.nexusSearch(game, q);
-        if (my !== seq) return;
-        results = { game, query: q, data };
-      } catch (e) {
-        if (my !== seq) return;
-        box.innerHTML = `<div class="empty">${icon("alert-triangle", "xl")}<h3>Couldn't reach Nexus Mods</h3><p class="mono">${esc(String(e))}</p><div class="row"><button class="btn" id="retry">${icon("refresh")}Try again</button></div></div>`;
-        box.querySelector("#retry")!.addEventListener("click", () => load(q));
-        return;
-      }
-    }
-    const mine = installedFromNexus();
-    const { data } = results!;
-    count.textContent = data.total ? `${data.total.toLocaleString()} mod${data.total > 1 ? "s" : ""}${q ? "" : ", most endorsed first"}` : "";
-    box.innerHTML = data.mods.length
-      ? `<div class="mod-grid">${data.mods.map((m) => tile(m, mine.has(m.mod_id))).join("")}</div>`
-      : `<div class="empty"><h3>Nothing found for “${esc(q)}”</h3><p>Try fewer words, or the mod's exact name.</p></div>`;
+
+  /** The filter as the API takes it, as the cache key of a search. */
+  const key = () => JSON.stringify(toApi(filter));
+
+  /** A category the API accepts, used when the panel asks for the counts. */
+  const hint = () => {
+    const counts = new Map<string, number>();
+    for (const m of loaded) if (m.category) counts.set(m.category, (counts.get(m.category) ?? 0) + 1);
+    let best = "";
+    let most = 0;
+    for (const [c, n] of counts) if (n > most) { best = c; most = n; }
+    return best || "Miscellaneous";
   };
-  const later = debounce((q: string) => load(q), 350);
-  input.addEventListener("input", () => { query = input.value.trim(); later(query); });
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { query = input.value.trim(); load(query); } });
-  box.addEventListener("click", (e) => {
-    const t = (e.target as HTMLElement).closest<HTMLElement>("[data-mod]");
-    if (t) openNexusMod(Number(t.dataset.mod));
+
+  const paint = () => {
+    const ids = new Set(installedFromNexus().keys());
+    const shown = loaded.filter((m) => matchesLocal(m, filter, ids));
+    const n = activeFilterCount(filter);
+    badge.textContent = n ? String(n) : "";
+    filtersBtn.classList.toggle("on", n > 0);
+    sortLabelEl.textContent = sortLabel(filter.sort);
+    count.textContent = total
+      ? `${total.toLocaleString()} mods${shown.length === loaded.length ? "" : ` · ${shown.length} of ${loaded.length} shown`}`
+      : "";
+    const list = browseChips(filter);
+    chips.innerHTML = list.length
+      ? `${list.map((c) => `<button class="fchip on" data-chip="${c.key}" title="Take this filter off">${esc(c.label)}${icon("x", "sm")}</button>`).join("")}<button class="btn sm ghost" id="f-clear">Clear all</button>`
+      : `<span class="t3">No filters</span><span class="spacer"></span><button class="btn sm ghost" id="f-clear">Clear all</button>`;
+    cats.innerHTML = facetList(facets.categories, filter.category, "category");
+    langs.innerHTML = facetList(facets.languages, filter.language, "language");
+  };
+
+  const load = async (reset: boolean) => {
+    const my = ++seq;
+    if (reset) {
+      box.innerHTML = `<div class="loading" style="padding-left:24px">${icon("loader", "spin")}${filter.query ? `Searching for “${esc(filter.query)}”…` : "Loading the most endorsed mods…"}</div>`;
+    }
+    const k = key();
+    const offset = reset ? 0 : loaded.length;
+    try {
+      const data = await api.nexusSearch(game, toApi(filter, offset), PAGE);
+      if (my !== seq) return;
+      loaded = reset ? data.mods : [...loaded, ...data.mods];
+      total = data.total;
+    } catch (e) {
+      if (my !== seq) return;
+      if (!reset) loaded = loaded.slice(0, offset);
+      box.innerHTML = `<div class="empty">${icon("alert-triangle", "xl")}<h3>Couldn't reach Nexus Mods</h3><p class="mono">${esc(String(e))}</p><div class="row"><button class="btn" id="retry">${icon("refresh")}Try again</button></div></div>`;
+      box.querySelector("#retry")?.addEventListener("click", () => void load(true));
+      return;
+    }
+    if (my !== seq) return;
+    const mine = installedFromNexus();
+    box.innerHTML = loaded.length
+      ? `<div class="mod-grid">${loaded.map((m) => tile(m, mine.has(m.mod_id))).join("")}</div>${loaded.length < total ? `<div class="more"><button class="btn" id="more">${icon("chevron-down", "sm")}Load more (${(total - loaded.length).toLocaleString()} left)</button></div>` : ""}`
+      : `<div class="empty"><h3>Nothing found${filter.query ? ` for “${esc(filter.query)}”` : ""}</h3><p>Try fewer words, or take a filter off.</p></div>`;
+    paint();
+    if (filtersOpen) void loadFacets(k, my);
+  };
+
+  const loadFacets = async (k: string, my: number) => {
+    if (facetsFor.game === game && facetsFor.key === k) return;
+    try {
+      const f = await api.nexusFacets(game, toApi(filter), hint());
+      if (my !== seq) return;
+      // The API counts nothing when the category it was given does not exist
+      // in this game: ask again with one of the categories it just listed.
+      if (total > 0 && f.categories.length > 0 && f.categories.every((c) => c.count === 0) && f.categories[0].value !== hint()) {
+        const again = await api.nexusFacets(game, toApi(filter), f.categories[0].value);
+        if (my !== seq) return;
+        facets = again;
+      } else {
+        facets = f;
+      }
+      facetsFor = { game, key: k };
+      paint();
+    } catch {
+      // The counts are a convenience: the panel still works without them.
+    }
+  };
+
+  const reload = () => void load(true);
+
+  const input = el.querySelector<HTMLInputElement>("#nq")!;
+  const later = debounce((q: string) => { filter.query = q; reload(); }, 350);
+  input.addEventListener("input", () => { filter.query = input.value; later(input.value.trim()); });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { filter.query = input.value.trim(); reload(); } });
+
+  filtersBtn.addEventListener("click", () => {
+    filtersOpen = !filtersOpen;
+    panel.hidden = !filtersOpen;
+    filtersBtn.setAttribute("aria-expanded", String(filtersOpen));
+    if (filtersOpen) void loadFacets(key(), seq);
   });
-  await load(query);
+
+  el.querySelector("#n-sort")!.addEventListener("click", (e) => {
+    const btn = e.currentTarget as HTMLElement;
+    menu(btn, SORTS.map((s) => ({
+      label: s.label,
+      checked: s.id === filter.sort,
+      run: () => { filter.sort = s.id; reload(); },
+    })), "right");
+  });
+
+  panel.addEventListener("click", (e) => {
+    const t = e.target as HTMLElement;
+    const item = t.closest<HTMLElement>("[data-facet]");
+    if (item) {
+      const value = item.dataset.value ?? "";
+      if (item.dataset.facet === "category") filter.category = value || null;
+      else filter.language = value || null;
+      reload();
+      return;
+    }
+    const chip = t.closest<HTMLElement>("[data-chip]");
+    if (chip) {
+      const key = chip.dataset.chip as keyof BrowseFilter;
+      if (key === "category" || key === "language") filter[key] = null;
+      else if (key === "adult") filter.adult = "any";
+      else if (key === "minDownloads" || key === "minEndorsements") filter[key] = null;
+      else if (key === "updated" || key === "created") filter[key] = "any";
+      else if (key === "hasUpdates") filter.hasUpdates = false;
+      else if (key === "author") { filter.author = ""; author.value = ""; }
+      else if (key === "installed") filter.installed = "any";
+      syncInputs();
+      reload();
+      return;
+    }
+    if (t.closest("#f-clear")) {
+      const query = filter.query;
+      filter = { ...noBrowseFilter(), query, sort: filter.sort };
+      syncInputs();
+      reload();
+    }
+  });
+
+  const syncInputs = () => {
+    el.querySelector<HTMLSelectElement>("#f-adult")!.value = filter.adult;
+    el.querySelector<HTMLSelectElement>("#f-dl")!.value = String(filter.minDownloads ?? 0);
+    el.querySelector<HTMLSelectElement>("#f-end")!.value = String(filter.minEndorsements ?? 0);
+    el.querySelector<HTMLSelectElement>("#f-updated")!.value = filter.updated;
+    el.querySelector<HTMLSelectElement>("#f-created")!.value = filter.created;
+    el.querySelector<HTMLSelectElement>("#f-status")!.value = filter.hasUpdates ? "updates" : "any";
+    el.querySelector<HTMLSelectElement>("#f-installed")!.value = filter.installed;
+    author.value = filter.author;
+  };
+
+  const select = (id: string, run: (v: string) => void) => {
+    el.querySelector<HTMLSelectElement>(`#${id}`)!.addEventListener("change", (e) => run((e.target as HTMLSelectElement).value));
+  };
+  select("f-adult", (v) => { filter.adult = v as BrowseFilter["adult"]; reload(); });
+  select("f-dl", (v) => { filter.minDownloads = v === "0" ? null : Number(v); reload(); });
+  select("f-end", (v) => { filter.minEndorsements = v === "0" ? null : Number(v); reload(); });
+  select("f-updated", (v) => { filter.updated = v as BrowseFilter["updated"]; reload(); });
+  select("f-created", (v) => { filter.created = v as BrowseFilter["created"]; reload(); });
+  select("f-status", (v) => { filter.hasUpdates = v === "updates"; reload(); });
+  select("f-installed", (v) => { filter.installed = v as BrowseFilter["installed"]; paint(); });
+  author.addEventListener("input", () => { filter.author = author.value; paint(); });
+
+  box.addEventListener("click", (e) => {
+    const t = e.target as HTMLElement;
+    const more = t.closest<HTMLButtonElement>("#more");
+    if (more) {
+      // One page at a time: a second click would ask for the same page twice.
+      more.disabled = true;
+      more.innerHTML = `${icon("loader", "spin")}${icon("chevron-down", "sm")}Loading…`;
+      void load(false);
+      return;
+    }
+    const m = t.closest<HTMLElement>("[data-mod]");
+    if (m) openNexusMod(Number(m.dataset.mod));
+  });
+  await load(true);
 }
 
 function fileButton(p: NexusModPage, f: NexusFile, primary: boolean, signedIn: boolean): string {
@@ -372,6 +579,17 @@ export const nexusPage: Page = {
     if (mode.kind === "mod" && !state.game) mode = { kind: "search" };
     if (mode.kind === "web") return renderWeb(el, mode.url);
     host = null;
+    // Another game has its own mods, its own categories and its own
+    // languages: the filters of the last one would say nothing.
+    if (loadedGame !== state.game) {
+      loadedGame = state.game ?? "";
+      filter = noBrowseFilter();
+      filtersOpen = false;
+      loaded = [];
+      total = 0;
+      facets = { categories: [], languages: [] };
+      facetsFor = { game: "", key: "" };
+    }
     if (mode.kind === "mod") return renderMod(el, mode.id);
     return renderSearch(el);
   },

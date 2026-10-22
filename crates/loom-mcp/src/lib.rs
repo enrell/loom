@@ -448,15 +448,52 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "loom_nexus_search",
-            description: "Search Nexus Mods for a game's mods by name, best-endorsed first (empty query lists the game's top mods).",
+            description: "Search Nexus Mods for a game's mods by name, best-endorsed first (empty query lists the game's top mods). The filters narrow the search the way the Nexus Mods website does: category, language, adult content, download and endorsement counts, and when the mod was updated.",
             params: &[
                 GAME,
                 ("query", "string", "Search text (empty lists the game's most endorsed mods)", false),
                 ("count", "integer", "Results to return (default 10, max 50)", false),
+                ("category", "string", "Only mods in this category (Armour, Patches, …)", false),
+                ("language", "string", "Only mods in this language (English, …)", false),
+                ("min_downloads", "integer", "Only mods with at least this many downloads", false),
+                ("min_endorsements", "integer", "Only mods with at least this many endorsements", false),
+                ("updated_days", "integer", "Only mods updated in the last N days", false),
+                ("has_updates", "boolean", "Only mods with an update file", false),
+                ("adult", "boolean", "false leaves adult content out, true keeps only it", false),
+                ("sort", "string", "endorsements, relevance, downloads, updated, created or name", false),
             ],
             handler: |l, a| {
                 let count = a.get("count").and_then(Value::as_u64).map_or(10, |c| c as usize);
-                to_json(l.nexus_search(str_arg(a, "game")?, opt_str(a, "query").unwrap_or(""), count)?)
+                let updated_days = a.get("updated_days").and_then(Value::as_u64);
+                let updated_after = updated_days.map(|d| {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs() as i64;
+                    (now - d as i64 * 86400).max(0)
+                });
+                let filter = loom_core::nexus::SearchFilter {
+                    query: Some(opt_str(a, "query").unwrap_or("").to_owned()),
+                    category: opt_str(a, "category").map(str::to_owned),
+                    adult: a.get("adult").and_then(Value::as_bool),
+                    min_downloads: a.get("min_downloads").and_then(Value::as_u64),
+                    min_endorsements: a.get("min_endorsements").and_then(Value::as_u64),
+                    updated_after,
+                    created_after: None,
+                    language: opt_str(a, "language").map(str::to_owned),
+                    has_updates: a.get("has_updates").and_then(Value::as_bool),
+                    sort: match opt_str(a, "sort").unwrap_or("endorsements") {
+                        "relevance" => loom_core::nexus::SearchSort::Relevance,
+                        "downloads" => loom_core::nexus::SearchSort::Downloads,
+                        "unique_downloads" => loom_core::nexus::SearchSort::UniqueDownloads,
+                        "updated" => loom_core::nexus::SearchSort::Updated,
+                        "created" => loom_core::nexus::SearchSort::Created,
+                        "name" => loom_core::nexus::SearchSort::Name,
+                        _ => loom_core::nexus::SearchSort::Endorsements,
+                    },
+                    offset: None,
+                };
+                to_json(l.nexus_search_filtered(str_arg(a, "game")?, &filter, count)?)
             },
         },
         Tool {
