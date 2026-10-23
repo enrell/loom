@@ -59,6 +59,8 @@ Read the file that matches the request before acting; read several if needed.
   key or cookies.
 - Mod ids come from `loom_nexus_search`, not memory; pass `expect` with the name
   when installing.
+- Before saying a mod has no build for the game's version, read its old files:
+  `loom_nexus_files` lists them by default and rates each one.
 - When `loom_nexus_status` reports no Cloudflare clearance, offer
   `loom_nexus_login`: it opens a browser window the user signs in to. It is
   interactive, so ask before running it.

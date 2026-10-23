@@ -409,13 +409,13 @@ enum NexusCmd {
         #[arg(long)]
         no_adult: bool,
     },
-    /// A Nexus mod's current files, rated against the game's version.
+    /// A Nexus mod's files, old builds included, rated against the game's version.
     Files {
         game: String,
         mod_id: u64,
-        /// Include archived, removed and old files.
+        /// Only current files; old builds are where earlier game versions live.
         #[arg(long)]
-        all: bool,
+        current: bool,
     },
     /// Install several mods from a JSON file: [{"mod_id": 266, "expect": "Unofficial Skyrim Special Edition Patch"}, …].
     InstallMany { game: String, file: PathBuf },
@@ -1160,8 +1160,8 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                 };
                 Out::new(&found, text)
             }
-            NexusCmd::Files { game, mod_id, all } => {
-                let m = loom.nexus_file_list(&game, mod_id, all)?;
+            NexusCmd::Files { game, mod_id, current } => {
+                let m = loom.nexus_file_list(&game, mod_id, !current)?;
                 let mut lines = vec![format!(
                     "{} ({}) — mod {mod_id}; game {}",
                     m.mod_info.name,
@@ -1184,8 +1184,11 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                         mark
                     ));
                 }
+                if let Some(note) = &m.recommended_note {
+                    lines.push(format!("  note: {note}"));
+                }
                 if m.hidden > 0 {
-                    lines.push(format!("  ({} archived/old file(s) hidden; --all shows them)", m.hidden));
+                    lines.push(format!("  ({} old/archived file(s) hidden; drop --current to see them)", m.hidden));
                 }
                 Out::new(&m, lines.join("\n"))
             }

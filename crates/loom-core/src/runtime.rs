@@ -148,13 +148,19 @@ struct Mention {
     to: Option<Version>,
     /// `1.6.1130+`, "1.6.629 and later".
     open_ended: bool,
+    /// `1.6.x`: every build of that series, not one build.
+    series: bool,
 }
 
-/// Reads a `\d+.\d+.\d+(.\d+)?` token starting at char index `i`. It may be
-/// glued to letters (`v1.6.1170`) but not to more digits.
-fn version_at(chars: &[char], i: usize) -> Option<(Version, usize)> {
+/// Reads a `\d+.\d+.\d+(.\d+)?` token starting at char index `i`, or a
+/// wildcard series (`1.6.x`). It may be glued to letters (`v1.6.1170`) but not
+/// to more digits.
+fn version_at(chars: &[char], i: usize) -> Option<(Version, usize, bool)> {
     if !chars.get(i)?.is_ascii_digit() || (i > 0 && (chars[i - 1].is_ascii_digit() || chars[i - 1] == '.')) {
         return None;
+    }
+    if let Some((v, end)) = series_at(chars, i) {
+        return Some((v, end, true));
     }
     let mut end = i;
     let mut dots = 0;
@@ -173,7 +179,35 @@ fn version_at(chars: &[char], i: usize) -> Option<(Version, usize)> {
         return None;
     }
     let text: String = chars[i..end].iter().collect();
-    Version::parse(&text).map(|v| (v, end))
+    Version::parse(&text).map(|v| (v, end, false))
+}
+
+/// `1.6.x`, `1.6.X`, `1.6.*`: any build of that series. Authors write this on
+/// files that work with every build of a branch (`v1.5.x / v1.6.x`).
+fn series_at(chars: &[char], i: usize) -> Option<(Version, usize)> {
+    let number = |at: &mut usize| {
+        let start = *at;
+        while chars.get(*at).is_some_and(char::is_ascii_digit) {
+            *at += 1;
+        }
+        (*at > start).then(|| chars[start..*at].iter().collect::<String>().parse::<u32>().ok()).flatten()
+    };
+    let mut j = i;
+    let major = number(&mut j)?;
+    if chars.get(j) != Some(&'.') {
+        return None;
+    }
+    j += 1;
+    let minor = number(&mut j)?;
+    if chars.get(j) != Some(&'.') {
+        return None;
+    }
+    j += 1;
+    let wildcard = *chars.get(j)?;
+    if !matches!(wildcard, 'x' | 'X' | '*') || chars.get(j + 1).is_some_and(|c| c.is_alphanumeric()) {
+        return None;
+    }
+    Some((Version::new(major, minor, 0), j + 1))
 }
 
 fn mentions(text: &str, rt: Version) -> Vec<Mention> {
@@ -182,37 +216,39 @@ fn mentions(text: &str, rt: Version) -> Vec<Mention> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
-        if let Some((from, end)) = version_at(&chars, i) {
-            let tail: String = lower[end..(end + 14).min(lower.len())].iter().collect();
-            let tail = tail.trim_start();
-            let mut mention = Mention { from, to: None, open_ended: false };
+        if let Some((from, end, series)) = version_at(&chars, i) {
+            let mut mention = Mention { from, to: None, open_ended: false, series };
             let mut next = end;
-            if tail.starts_with('+')
-                || ["and later", "or later", "and newer", "or newer", "and above", "or above", "and up"]
-                    .iter()
-                    .any(|p| tail.starts_with(p))
-            {
-                mention.open_ended = true;
-            } else {
-                // `1.6.629 - 1.6.640`, `1.6.629 to 1.6.640`.
-                let mut j = end;
-                while chars.get(j).is_some_and(|c| c.is_whitespace()) {
-                    j += 1;
-                }
-                if chars.get(j).is_some_and(|c| matches!(c, '-' | '–' | '—')) {
-                    j += 1;
-                } else if lower[j.min(lower.len())..].starts_with(&['t', 'o', ' ']) {
-                    j += 3;
+            if !series {
+                let tail: String = lower[end..(end + 14).min(lower.len())].iter().collect();
+                let tail = tail.trim_start();
+                if tail.starts_with('+')
+                    || ["and later", "or later", "and newer", "or newer", "and above", "or above", "and up"]
+                        .iter()
+                        .any(|p| tail.starts_with(p))
+                {
+                    mention.open_ended = true;
                 } else {
-                    j = usize::MAX;
-                }
-                if j != usize::MAX {
+                    // `1.6.629 - 1.6.640`, `1.6.629 to 1.6.640`.
+                    let mut j = end;
                     while chars.get(j).is_some_and(|c| c.is_whitespace()) {
                         j += 1;
                     }
-                    if let Some((to, e2)) = version_at(&chars, j) {
-                        mention.to = Some(to);
-                        next = e2;
+                    if chars.get(j).is_some_and(|c| matches!(c, '-' | '–' | '—')) {
+                        j += 1;
+                    } else if lower[j.min(lower.len())..].starts_with(&['t', 'o', ' ']) {
+                        j += 3;
+                    } else {
+                        j = usize::MAX;
+                    }
+                    if j != usize::MAX {
+                        while chars.get(j).is_some_and(|c| c.is_whitespace()) {
+                            j += 1;
+                        }
+                        if let Some((to, e2, false)) = version_at(&chars, j) {
+                            mention.to = Some(to);
+                            next = e2;
+                        }
                     }
                 }
             }
@@ -226,7 +262,12 @@ fn mentions(text: &str, rt: Version) -> Vec<Mention> {
             let after = chars.get(i + 2 + digits.len());
             if (3..=4).contains(&digits.len()) && !after.is_some_and(|c| c.is_alphanumeric()) {
                 if let Ok(build) = digits.parse() {
-                    out.push(Mention { from: Version::new(rt.major, rt.minor, build), to: None, open_ended: false });
+                    out.push(Mention {
+                        from: Version::new(rt.major, rt.minor, build),
+                        to: None,
+                        open_ended: false,
+                        series: false,
+                    });
                 }
                 i += 2 + digits.len();
                 continue;
@@ -239,9 +280,13 @@ fn mentions(text: &str, rt: Version) -> Vec<Mention> {
 
 /// Whether a version in text can be a *game* version rather than a mod's own
 /// (`MCM Helper 1.6.3`): same major, and a build number as large as game
-/// builds are when the runtime's is.
+/// builds are when the runtime's is. A wildcard series is always about the
+/// game, so only the major has to match.
 fn relevant(m: &Mention, rt: Version) -> bool {
     let v = m.from;
+    if m.series {
+        return v.major == rt.major;
+    }
     v.major == rt.major && (same_series(v, rt) && rt.build < 50 || v.build >= 50 && rt.build >= 50)
 }
 
@@ -251,6 +296,13 @@ fn same_series(a: Version, b: Version) -> bool {
 
 fn score_mention(m: &Mention, rt: Version) -> (i32, String) {
     let upto = |v: Version| (v.major, v.minor, v.build);
+    if m.series {
+        return if same_series(m.from, rt) {
+            (75, format!("for {}.{}.x", m.from.major, m.from.minor))
+        } else {
+            (-100, format!("only for {}.{}.x", m.from.major, m.from.minor))
+        };
+    }
     if let Some(to) = m.to {
         return if upto(m.from) <= upto(rt) && upto(rt) <= upto(to) {
             (90, format!("covers {}-{to}", m.from))
@@ -371,6 +423,18 @@ mod tests {
         assert_eq!(fit("MCM Helper (1.6.1130+)", &GOG).verdict, Verdict::Match);
         assert_eq!(fit("Steam 1.7.99+ and VR", &GOG).verdict, Verdict::Mismatch);
         assert_eq!(fit("needs 1.6.1170 and later", &GOG).verdict, Verdict::Match);
+    }
+
+    #[test]
+    fn wildcard_series_cover_every_build_of_it() {
+        let f = fit("For game versions v1.5.x / v1.6.x", &GOG);
+        assert_eq!(f.verdict, Verdict::Match, "{f:?}");
+        assert_eq!(fit("Skyrim 1.6.x only", &GOG).verdict, Verdict::Match);
+        assert_eq!(fit("Skyrim 1.5.x only", &GOG).verdict, Verdict::Mismatch);
+        assert_eq!(fit("Skyrim 1.7.x", &GOG).verdict, Verdict::Mismatch);
+        assert_eq!(fit("Skyrim 1.6.*", &GOG).verdict, Verdict::Match);
+        // Glued to letters it is not a version.
+        assert_eq!(fit("Skyrim 1.6.xbox", &GOG).verdict, Verdict::Unknown);
     }
 
     #[test]

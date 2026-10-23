@@ -19,14 +19,19 @@ Script extender mods (SKSE plugins, DLLs) ship one build per game version and
 store (Skyrim: 1.5.97, 1.6.x, 1.7.x; GOG and Steam differ). Loom knows the game's
 version: `loom_game_info` returns `runtime` (`1.6.1179`, `gog`). Then:
 
-- `loom_nexus_files` rates every current file against that runtime (`fit`:
-  `match` or `mismatch`, with the reason) and names the file a download takes
-  (`recommended`). `loom_nexus_download` without `file_id` takes that file.
+- `loom_nexus_files` rates every file, **old ones included**, against that
+  runtime (`fit`: `match` or `mismatch`, with the reason) and names the file a
+  download takes (`recommended`, plus `recommended_note` when that is an old
+  build). Old files are where authors keep the builds for earlier versions: a
+  file saying "for game versions v1.5.x / v1.6.x" fits 1.6.1179. Never conclude
+  that no build exists because the current files are for 1.7.x: read the old
+  ones. `loom_nexus_download` without `file_id` takes `recommended`, which is
+  the newest old build that fits when every current file is for another version.
 - FOMOD installers are answered by the same version (`references/fomod.md`).
 - `loom_doctor` reads every SKSE plugin DLL and reports ones that will not load
   (`native-plugin-incompatible`) before the game is started.
 
-If no build exists for the user's version, say so instead of installing an
+Only when neither current nor old files fit, say so instead of installing an
 incompatible one. Pass `file_id` only to override Loom, e.g. when a mod's
 description says a specific file is needed.
 

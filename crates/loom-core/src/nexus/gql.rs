@@ -201,6 +201,9 @@ pub struct ModFile {
     pub primary: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// How the file fits the game, filled in when a mod page is read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fit: Option<crate::runtime::Fit>,
 }
 
 #[derive(Deserialize)]
@@ -239,6 +242,7 @@ impl FileNode {
             downloads: self.downloads,
             primary: self.primary == 1,
             description: self.description,
+            fit: None,
         }
     }
 }

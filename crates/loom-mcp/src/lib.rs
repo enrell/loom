@@ -498,20 +498,25 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "loom_nexus_files",
-            description: "A Nexus mod's current files with plain-text descriptions, each rated against this game's exact version and store (fit: match or mismatch, and why), and the file loom_nexus_download takes without a file_id. Archived, removed and old files are left out unless all is true.",
+            description: "A Nexus mod's files, old builds included, with plain-text descriptions, each rated against this game's exact version and store (fit: match or mismatch, and why), and the file loom_nexus_download takes without a file_id. Old files are where authors keep the builds for earlier game versions (a file saying 'for game versions v1.5.x / v1.6.x' fits 1.6.1179); they are listed by default and recommended when every current file is built for another version. Pass all=false for current files only.",
             params: &[
                 GAME,
                 ("mod_id", "integer", "Nexus mod id", true),
-                ("all", "boolean", "Include archived, removed and old files", false),
+                (
+                    "all",
+                    "boolean",
+                    "Include archived, removed and old files (default true; false shows current files only)",
+                    false,
+                ),
             ],
             handler: |l, a| {
-                let all = a.get("all").and_then(Value::as_bool).unwrap_or(false);
+                let all = a.get("all").and_then(Value::as_bool).unwrap_or(true);
                 to_json(l.nexus_file_list(str_arg(a, "game")?, u64_arg(a, "mod_id")?, all)?)
             },
         },
         Tool {
             name: "loom_nexus_mod",
-            description: "Structured details of a Nexus mod: README/description (installation instructions), requirements (other mods and DLCs), tags and files. Pass either url or (game + mod_id).",
+            description: "Structured details of a Nexus mod: README/description (installation instructions), requirements (other mods and DLCs), tags and files. The files include old builds, each with its fit for this game and the one a download takes (recommended). Pass either url or (game + mod_id).",
             params: &[
                 ("game", "string", "Game id, e.g. skyrimse (optional when url is given)", false),
                 ("mod_id", "integer", "Nexus mod id (optional when url is given)", false),
@@ -527,7 +532,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "loom_nexus_download",
-            description: "Download a mod from Nexus Mods into the game and install it (downloads only with install=false). Pass either url (https://www.nexusmods.com/<domain>/mods/<id> or nxm://...) or (game + mod_id). Without file_id it takes the current main file that fits this game's version and store, else the newest main file. Pass expect (the mod's name) to be refused, before anything is downloaded, when the id turns out to be another mod. Archives are named <mod>-<id>-<file> and reused when already downloaded. FOMOD installers are answered by the game's version; pass choices to answer differently. The result's dependencies lists Nexus requirements that are not already enabled: missing mods (Nexus name and mod id — a plugin file is often not named after the mod), mods installed but disabled, requirements hosted outside Nexus, and required DLC. This download does not install them.",
+            description: "Download a mod from Nexus Mods into the game and install it (downloads only with install=false). Pass either url (https://www.nexusmods.com/<domain>/mods/<id> or nxm://...) or (game + mod_id). Without file_id it takes the current main file that fits this game's version and store, else the newest old file that fits (authors keep the builds for earlier game versions there), else the newest main file. Pass expect (the mod's name) to be refused, before anything is downloaded, when the id turns out to be another mod. Archives are named <mod>-<id>-<file> and reused when already downloaded. FOMOD installers are answered by the game's version; pass choices to answer differently. The result's dependencies lists Nexus requirements that are not already enabled: missing mods (Nexus name and mod id — a plugin file is often not named after the mod), mods installed but disabled, requirements hosted outside Nexus, and required DLC. This download does not install them.",
             params: &[
                 ("game", "string", "Game id, e.g. skyrimse (optional when url is given)", false),
                 ("mod_id", "integer", "Nexus mod id (optional when url is given)", false),

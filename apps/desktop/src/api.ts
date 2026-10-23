@@ -35,7 +35,8 @@ export interface NexusModSummary {
 }
 export interface NexusRequirement { mod_id?: number; name: string; external: boolean; url?: string; notes?: string }
 export interface NexusDetails extends NexusModSummary { description: string; tags?: string[]; requirements?: NexusRequirement[]; dlc_requirements?: { id: string; name: string; notes?: string }[] }
-export interface NexusFile { file_id: number; uid: string; name: string; version?: string; category: string; file_name: string; size?: number; uploaded: number; downloads: number; primary: boolean; description?: string }
+export type NexusFit = { score: number; verdict: "match" | "mismatch" | "unknown"; reason?: string };
+export interface NexusFile { file_id: number; uid: string; name: string; version?: string; category: string; file_name: string; size?: number; uploaded: number; downloads: number; primary: boolean; description?: string; fit?: NexusFit }
 export interface NexusSearch { total: number; mods: NexusModSummary[] }
 /** How many mods have a category or a language. */
 export interface NexusFacet { value: string; count: number }
@@ -47,7 +48,7 @@ export interface NexusFilter {
   updated_after?: number; created_after?: number; language?: string; has_updates?: boolean;
   sort?: NexusSortId; offset?: number;
 }
-export interface NexusModPage { game: string; domain: string; mod_info: NexusDetails; files: NexusFile[] }
+export interface NexusModPage { game: string; domain: string; mod_info: NexusDetails; files: NexusFile[]; recommended?: number; recommended_note?: string }
 export interface AgentResult { id: string; location: string; ok: boolean; error?: string; report?: { config_path: string; skill_path?: string; via_cli: boolean; backup?: string } }
 
 export const api = {

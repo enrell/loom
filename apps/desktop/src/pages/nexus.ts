@@ -35,7 +35,9 @@ let accountSaved = false;
 /** Account is saved and the user turned the blur off. */
 let revealAdult = false;
 let readmeOpen = false;
-let showOld = false;
+// Old files are where the builds for earlier game versions live, so they are
+// shown until the user hides them.
+let showOld = true;
 let host: HTMLElement | null = null;
 let root: HTMLElement | null = null;
 
@@ -415,6 +417,12 @@ async function renderSearch(el: HTMLElement): Promise<void> {
   await load(true);
 }
 
+function fitChip(f: NexusFile): string {
+  if (!f.fit || f.fit.verdict === "unknown") return "";
+  const ok = f.fit.verdict === "match";
+  return ` <span class="chip ${ok ? "ok" : "warn"}" title="${esc(f.fit.reason ?? "")}">${ok ? "fits this game" : "not for this game"}</span>`;
+}
+
 function fileButton(p: NexusModPage, f: NexusFile, primary: boolean, signedIn: boolean): string {
   const key = downloadKey(p.mod_info.url, f.file_id);
   const d = running(key);
@@ -461,7 +469,11 @@ async function renderMod(el: HTMLElement, id: number): Promise<void> {
   const mine = installedFromNexus();
   const local = mine.get(m.mod_id);
   const files = [...p.files].sort((a, b) => b.uploaded - a.uploaded);
-  const main = files.find((f) => f.category === "MAIN") ?? files.find((f) => !["OLD_VERSION", "ARCHIVED", "REMOVED"].includes(f.category));
+  /** A file that is not labelled as built for another game version. */
+  const usable = (f: NexusFile) => f.fit?.verdict !== "mismatch";
+  const main = (p.recommended != null ? files.find((f) => f.file_id === p.recommended) : undefined)
+    ?? files.find((f) => f.category === "MAIN" && usable(f))
+    ?? files.find((f) => !["OLD_VERSION", "ARCHIVED", "REMOVED"].includes(f.category) && usable(f));
   const byCat = new Map<string, NexusFile[]>();
   for (const f of files) if (f.category !== "REMOVED") byCat.set(f.category, [...(byCat.get(f.category) ?? []), f]);
   const cats = [...byCat.keys()].sort((a, b) => (CATEGORY_ORDER.indexOf(a) + 99) % 99 - (CATEGORY_ORDER.indexOf(b) + 99) % 99);
@@ -482,9 +494,10 @@ async function renderMod(el: HTMLElement, id: number): Promise<void> {
         </div>
         ${m.summary ? `<p class="lede">${esc(m.summary)}</p>` : ""}
         <div class="row" style="margin-top:18px">
-          ${main ? fileButton(p, main, true, signedIn) : `<span class="t3">No downloadable files</span>`}
+          ${main ? fileButton(p, main, true, signedIn) : `<span class="t3">No file here says it fits this game version. Old versions are listed below; install the one its author says fits.</span>`}
           ${main ? `<span class="t3">${esc(main.name)}${main.version ? ` ${esc(main.version)}` : ""}${main.size ? ` · ${size(main.size)}` : ""}</span>` : ""}
         </div>
+        ${p.recommended_note ? `<div class="row t2" style="margin-top:10px;align-items:flex-start">${icon("info", "sm")}<span>${esc(p.recommended_note)}</span></div>` : ""}
         ${local ? `<div class="row t2" style="margin-top:10px">${icon("circle-check", "ok-c")}<span>Installed as <b>${esc(local.name)}</b>${local.meta.version ? ` (${esc(local.meta.version)})` : ""}${local.enabled ? "" : ", disabled in this profile"}</span></div>` : ""}
         ${missingReqs.length ? `<div class="row warn-c" style="margin-top:10px;align-items:flex-start">${icon("alert-triangle")}<span>Needs ${missingReqs.map((r) => esc(r.name)).join(", ")}, which ${missingReqs.length > 1 ? "aren't" : "isn't"} installed.</span></div>` : ""}
 
@@ -493,7 +506,7 @@ async function renderMod(el: HTMLElement, id: number): Promise<void> {
             <div class="group-head"><h3>${esc(CATEGORY_LABEL[c] ?? c)}</h3><span class="t3">${byCat.get(c)!.length}</span></div>
             ${byCat.get(c)!.map((f) => `
               <div class="file">
-                <div class="fn">${esc(f.name)}${f.version ? ` <span class="t3" style="font-weight:400">${esc(f.version)}</span>` : ""}</div>
+                <div class="fn">${esc(f.name)}${f.version ? ` <span class="t3" style="font-weight:400">${esc(f.version)}</span>` : ""}${fitChip(f)}</div>
                 <div class="fm num">${[f.size ? size(f.size) : "", f.uploaded ? `uploaded ${ago(f.uploaded)}` : "", f.downloads ? `${compact(f.downloads)} downloads` : ""].filter(Boolean).join(" · ")}</div>
                 ${f.description ? `<div class="fd">${bbcode(f.description)}</div>` : ""}
                 <div class="act">${fileButton(p!, f, false, signedIn)}</div>

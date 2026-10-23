@@ -201,6 +201,8 @@ pub struct FileEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     pub category: String,
+    /// An old or archived file: the author keeps these for earlier game versions.
+    pub old: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
     /// Plain text, shortened.
@@ -222,6 +224,10 @@ pub struct FileListing {
     /// The file `loom_nexus_download` takes without a `file_id`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recommended: Option<u64>,
+    /// Set when `recommended` is an old file: every current file is built for
+    /// another game version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommended_note: Option<String>,
     pub files: Vec<FileEntry>,
     /// Archived, removed and old files left out.
     pub hidden: usize,
@@ -334,9 +340,43 @@ fn file_fit(f: &ModFile, rt: &RuntimeInfo) -> Fit {
     fit(&format!("{} {} {}", f.name, plain(f.description.as_deref().unwrap_or(""), 600), f.file_name), rt)
 }
 
+/// Rates every file of a page against the runtime and picks the one a download
+/// would take, saying when that is an old file.
+fn recommend(files: &mut [ModFile], rt: &RuntimeInfo) -> (Option<u64>, Option<String>) {
+    let (recommended, note) = recommendation(files, rt);
+    for f in files {
+        f.fit = Some(file_fit(f, rt));
+    }
+    (recommended, note)
+}
+
+/// What a download without a `file_id` would take, and a line to show when
+/// that needs care: the choice is an old build, or nothing says it fits.
+fn recommendation(files: &[ModFile], rt: &RuntimeInfo) -> (Option<u64>, Option<String>) {
+    let chosen = select_file(files, None, rt).ok();
+    let recommended = chosen.map(|f| f.file_id);
+    let note = match chosen {
+        Some(f) if !is_current(f) => Some(old_note(f, rt)),
+        Some(_) => None,
+        None => {
+            let current =
+                files.iter().filter(|f| is_current(f) && matches!(f.category.as_str(), "MAIN" | "UPDATE")).count();
+            (current > 0).then(|| {
+                format!(
+                    "no file of this mod states that it fits the game ({}); check the old files and pass file_id to install one",
+                    rt.describe()
+                )
+            })
+        }
+    };
+    (recommended, note)
+}
+
 /// The file to download: `file_id`; else the current main file that fits the
 /// game's version and store (script extender mods ship one build per game
-/// version); else the newest main file, else the newest current file.
+/// version); else the newest old file that fits (authors keep the builds for
+/// earlier game versions there); else the newest main file, else the newest
+/// current file.
 fn select_file<'a>(files: &'a [ModFile], file_id: Option<u64>, rt: &RuntimeInfo) -> Result<&'a ModFile> {
     if let Some(id) = file_id {
         return files
@@ -353,12 +393,27 @@ fn select_file<'a>(files: &'a [ModFile], file_id: Option<u64>, rt: &RuntimeInfo)
             .map(|(_, f)| f)
     };
     let main: Vec<&ModFile> = files.iter().filter(|f| matches!(f.category.as_str(), "MAIN" | "UPDATE")).collect();
+    let main_wrong = !main.is_empty() && main.iter().all(|f| file_fit(f, rt).verdict == Verdict::Mismatch);
     let fits_game = best_fit(main.clone()).or_else(|| {
         // Every main file is for another version: look in the optional ones.
-        let all_wrong = !main.is_empty() && main.iter().all(|f| file_fit(f, rt).verdict == Verdict::Mismatch);
-        all_wrong.then(|| best_fit(files.iter().filter(|f| f.category == "OPTIONAL").collect())).flatten()
+        main_wrong.then(|| best_fit(files.iter().filter(|f| f.category == "OPTIONAL").collect())).flatten()
     });
+    // Old files are kept on purpose: when the current ones name another game
+    // version, the build for this one is usually still there. Only the newest
+    // old file counts (older ones are history, not a build to install), and it
+    // has to say it fits: a silent old file is a guess.
+    let newest_old =
+        files.iter().filter(|f| matches!(f.category.as_str(), "OLD_VERSION" | "ARCHIVED")).max_by_key(|f| f.uploaded);
+    let fits_old = match newest_old {
+        Some(f)
+            if fits_game.is_none() && (main.is_empty() || main_wrong) && file_fit(f, rt).verdict == Verdict::Match =>
+        {
+            Some(f)
+        }
+        _ => None,
+    };
     let chosen = fits_game
+        .or(fits_old)
         .or_else(|| newest(&|f| f.category == "MAIN"))
         .or_else(|| newest(&|f| is_current(f)))
         .or_else(|| newest(&|_| true))
@@ -368,14 +423,23 @@ fn select_file<'a>(files: &'a [ModFile], file_id: Option<u64>, rt: &RuntimeInfo)
     let verdict = file_fit(chosen, rt);
     if verdict.verdict == Verdict::Mismatch {
         return Err(Error::invalid(format!(
-            "no file of this mod fits the game ({}): {:?} is {}. Nothing was downloaded; \
-             loom_nexus_files lists the others, and file_id installs one anyway",
+            "no file of this mod fits the game ({}), old ones included: {:?} is {}. Nothing was downloaded; \
+             loom_nexus_files lists them all, and file_id installs one anyway",
             rt.describe(),
             chosen.name,
             verdict.reason
         )));
     }
     Ok(chosen)
+}
+
+/// Why an old file is the one to take, for listings and mod pages.
+fn old_note(f: &ModFile, rt: &RuntimeInfo) -> String {
+    format!(
+        "every current file is built for another game version; the old {} build is the newest that fits the game ({})",
+        f.version.as_deref().unwrap_or(f.name.as_str()),
+        rt.describe()
+    )
 }
 
 /// A readable archive name: `<mod>-<mod id>-<file id>`.
@@ -440,7 +504,15 @@ pub struct ModPage {
     pub game: String,
     pub domain: String,
     pub mod_info: ModDetails,
+    /// Every file, old ones included, each with its fit for this game.
     pub files: Vec<ModFile>,
+    /// The file a download without a `file_id` takes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<u64>,
+    /// Set when `recommended` is an old file: every current file is built for
+    /// another game version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommended_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -753,26 +825,31 @@ impl Loom {
         let domain = nexus_domain(&game)?;
         let gid = gql::game_id(&domain)?;
         let mod_info = gql::mod_details(&domain, gid, mod_id)?;
-        let files = gql::files(&domain, gid, mod_id)?;
-        Ok(ModPage { game: game.id().to_owned(), domain, mod_info, files })
+        let mut files = gql::files(&domain, gid, mod_id)?;
+        let runtime = game.runtime();
+        let (recommended, recommended_note) = recommend(&mut files, &runtime);
+        Ok(ModPage { game: game.id().to_owned(), domain, mod_info, files, recommended, recommended_note })
     }
 
     /// Full structured details of a Nexus mod from its page URL
     /// (`https://www.nexusmods.com/<domain>/mods/<id>`).
     pub fn nexus_mod_by_url(&self, url: &str) -> Result<ModPage> {
         let parsed = NexusModUrl::parse(url)?;
-        let game_id =
-            self.game_for_domain(&parsed.domain).map_or_else(|_| parsed.domain.clone(), |g| g.id().to_owned());
+        let found = self.game_for_domain(&parsed.domain).ok();
+        let game_id = found.as_ref().map_or_else(|| parsed.domain.clone(), |g| g.id().to_owned());
         let gid = gql::game_id(&parsed.domain)?;
         let mod_info = gql::mod_details(&parsed.domain, gid, parsed.mod_id)?;
-        let files = gql::files(&parsed.domain, gid, parsed.mod_id)?;
-        Ok(ModPage { game: game_id, domain: parsed.domain, mod_info, files })
+        let mut files = gql::files(&parsed.domain, gid, parsed.mod_id)?;
+        let runtime = found.map(|g| g.runtime()).unwrap_or_default();
+        let (recommended, recommended_note) = recommend(&mut files, &runtime);
+        Ok(ModPage { game: game_id, domain: parsed.domain, mod_info, files, recommended, recommended_note })
     }
 
-    /// A mod's files for choosing what to download: current files with
+    /// A mod's files for choosing what to download: current and old files with
     /// plain-text descriptions, each rated against the game's version and
     /// store, and the one a download would take. `all` includes archived,
-    /// removed and old files.
+    /// removed and old files; old files fit earlier game versions and are the
+    /// only place some mods keep their 1.6.x builds.
     pub fn nexus_file_list(&self, game: &str, mod_id: u64, all: bool) -> Result<FileListing> {
         let game = self.game(game)?;
         let domain = nexus_domain(&game)?;
@@ -780,10 +857,18 @@ impl Loom {
         let mod_info = gql::mod_info(&domain, gid, mod_id)?;
         let files = gql::files(&domain, gid, mod_id)?;
         let runtime = game.runtime();
-        let recommended = select_file(&files, None, &runtime).ok().map(|f| f.file_id);
+        let (recommended, recommended_note) = recommendation(&files, &runtime);
         let hidden = if all { 0 } else { files.iter().filter(|f| !is_current(f)).count() };
         let entries = files.iter().filter(|f| all || is_current(f)).map(|f| entry_of(f, &runtime)).collect();
-        Ok(FileListing { game: game.id().to_owned(), mod_info, runtime, recommended, files: entries, hidden })
+        Ok(FileListing {
+            game: game.id().to_owned(),
+            mod_info,
+            runtime,
+            recommended,
+            recommended_note,
+            files: entries,
+            hidden,
+        })
     }
 
     /// Downloads (and by default installs) a mod from Nexus Mods, with
@@ -912,6 +997,7 @@ impl Loom {
             downloads: 0,
             primary: false,
             description: None,
+            fit: None,
         });
         let key = self.nexus_key();
         let session = self.nexus_session();
@@ -1206,6 +1292,7 @@ fn entry_of(f: &ModFile, rt: &RuntimeInfo) -> FileEntry {
         name: f.name.clone(),
         version: f.version.clone(),
         category: f.category.clone(),
+        old: !is_current(f),
         size: f.size,
         description: plain(f.description.as_deref().unwrap_or(""), 220),
         fit: (fit.verdict != Verdict::Unknown).then_some(fit),
@@ -1842,6 +1929,7 @@ mod tests {
             downloads: 0,
             primary: false,
             description: None,
+            fit: None,
         }
     }
 
@@ -1930,6 +2018,48 @@ mod tests {
         let silent = vec![named(1, "MAIN", 300, "Some Mod", "Textures")];
         assert_eq!(select_file(&silent, None, &gog_1179()).unwrap().file_id, 1);
     }
+    #[test]
+    fn an_old_build_is_used_when_the_current_ones_are_for_another_version() {
+        // Better Third Person Selection: 0.9.0 is built for 1.7.99, while the
+        // author kept 0.8.x in old files, labelled "v1.5.x / v1.6.x".
+        let files = vec![
+            named(1, "OLD_VERSION", 100, "BTPS 0.8.8", "For game versions v1.5.x / v1.6.x"),
+            named(2, "MAIN", 300, "BTPS 0.9.0", "For game versions 1.7.99 / 1.7.104"),
+            named(3, "OLD_VERSION", 200, "BTPS 0.8.9", "For game versions v1.5.x / v1.6.x"),
+        ];
+        assert_eq!(select_file(&files, None, &gog_1179()).unwrap().file_id, 3);
+        assert_eq!(
+            old_note(&files[2], &gog_1179()),
+            "every current file is built for another game version; the old BTPS 0.8.9 build is the newest that fits the game (1.6.1179, Gog)"
+        );
+        // With no runtime information it is the newest main file, as before.
+        assert_eq!(select_file(&files, None, &RuntimeInfo::default()).unwrap().file_id, 2);
+    }
+
+    #[test]
+    fn a_silent_newest_old_file_is_not_guessed() {
+        // Blade and Blunt: 4.0.2 is the newest old file and says nothing about
+        // the game version; 3.8.3 fits but is older. Recommending either would
+        // be a guess, so the download is refused and the listing decides.
+        let files = vec![
+            named(1, "OLD_VERSION", 100, "Blade and Blunt 3.8.3", "The last pre-4.0 file."),
+            named(2, "OLD_VERSION", 300, "Blade and Blunt 4.0.2", "A large update. Read the docs."),
+            named(3, "MAIN", 400, "Blade and Blunt", "Updated for Skyrim 1.7.104"),
+        ];
+        let err = select_file(&files, None, &gog_1179()).unwrap_err().to_string();
+        assert!(err.contains("no file of this mod fits") && err.contains("file_id"), "{err}");
+        assert_eq!(select_file(&files, Some(1), &gog_1179()).unwrap().file_id, 1);
+    }
+
+    #[test]
+    fn a_silent_current_file_is_not_replaced_by_an_old_one() {
+        let files = vec![
+            named(1, "MAIN", 300, "Mod", "Textures and meshes"),
+            named(2, "OLD_VERSION", 100, "Mod 1.6", "For game versions v1.5.x / v1.6.x"),
+        ];
+        assert_eq!(select_file(&files, None, &gog_1179()).unwrap().file_id, 1);
+    }
+
     #[test]
     fn expected_names_catch_a_wrong_id() {
         assert!(name_matches("Triumvirate", "Triumvirate - Mind"));
