@@ -49,6 +49,35 @@ export function rerender(): void {
   if (current?.isConnected) renderList(current);
 }
 
+/** Where the selected game's space goes, with the archives it can free. */
+async function renderDisk(el: HTMLElement): Promise<void> {
+  const box = el.querySelector<HTMLElement>("#dl-disk");
+  const game = state.game;
+  if (!box || !game) return;
+  box.innerHTML = `<div class="item disk">
+    <span class="tile">${icon("disc")}</span>
+    <div class="body"><div class="title">Disk space</div><div class="desc">Measuring…</div></div></div>`;
+  const u = await attempt(() => api.diskUsage(game));
+  if (!u || !box.isConnected) return;
+  const parts = [`Mods ${size(u.mods)}`];
+  if (u.downloads) parts.push(`Downloaded archives ${size(u.downloads)}`);
+  if (u.overwrite) parts.push(`Written by the game ${size(u.overwrite)}`);
+  const free = u.free === undefined ? "" : ` · ${size(u.free)} free on the drive`;
+  box.innerHTML = `<div class="item disk">
+    <span class="tile">${icon("disc")}</span>
+    <div class="body">
+      <div class="title">Loom uses ${size(u.mods + u.downloads + u.overwrite)}${free}</div>
+      <div class="desc">${parts.join(" · ")}. ${u.downloads ? "Installed mods don't need their archives." : "Nothing to clean up."}</div>
+    </div>
+    ${u.downloads ? `<button class="btn" id="dl-clean">${icon("trash")}Free ${size(u.downloads)}</button>` : ""}
+  </div>`;
+  box.querySelector("#dl-clean")?.addEventListener("click", async () => {
+    const r = await attempt(() => api.downloadsClean(game));
+    if (r) toast(`Freed ${size(r.bytes)}`, "ok");
+    renderDisk(el);
+  });
+}
+
 function describe(d: Download): { title: string; sub: string } {
   if (d.label) return { title: d.label, sub: d.file ?? "" };
   const m = /^nxm:\/\/([^/]+)\/mods\/(\d+)\/files\/(\d+)/i.exec(d.url);
@@ -100,9 +129,11 @@ export const downloadsPage: Page = {
         <button class="btn primary" id="nxm-go">${icon("download")}Download</button>
         <button class="btn ghost" id="nxm-reg" title="Make “Mod Manager Download” on nexusmods.com open Loom">${icon("link")}Handle nxm:// links</button>
       </div>
+      <div id="dl-disk"></div>
       <div id="dl-list"></div>
     </div></div>`;
     renderList(el);
+    renderDisk(el);
     const input = el.querySelector<HTMLInputElement>("#nxm-url")!;
     const start = () => {
       const v = input.value.trim();

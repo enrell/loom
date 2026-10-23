@@ -465,3 +465,4 @@ kbd { font-family: var(--mono); font-size: 10.5px; color: var(--text-3); border:
 .example { all: unset; display: flex; gap: 8px; align-items: center; padding: 7px 10px; border-radius: var(--r-sm); background: var(--bg); color: var(--text-2); cursor: pointer; }
 .example:hover { color: var(--text); }
 .example .i { color: var(--text-3); margin-left: auto; }
+.item.disk { margin-bottom: 20px; border-bottom: none; padding: 12px 14px; background: var(--raised); border-radius: var(--r); }

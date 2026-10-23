@@ -24,7 +24,8 @@ export interface Problem { severity: "error" | "warning" | "info"; code: string;
 export interface ToolInfo { id: string; name: string; description: string; homepage?: string; found?: string; output: string; agent_notes: string; plugin: string }
 export interface InstalledPlugin { lock: Locked; name: string; game?: string; tools: number }
 export interface MarketEntry { id: string; name: string; kind: string; games: string[]; description: string; tags: string[]; versions: { version: string; ref: string; sum: string; reviewed: string }[] }
-export interface Settings { nexus_api_key_set: boolean; nexus_session_set: boolean; launch_mode?: string; marketplace: string; mount_available: boolean; home: string; agents_wizard_seen: boolean; show_adult_images: boolean }
+export interface Settings { nexus_api_key_set: boolean; nexus_session_set: boolean; launch_mode?: string; marketplace: string; mount_available: boolean; home: string; agents_wizard_seen: boolean; show_adult_images: boolean; keep_downloads: boolean }
+export interface DiskUsage { mods: number; downloads: number; download_files: number; overwrite: number; free?: number }
 export interface NexusUser { name: string; is_premium: boolean; is_supporter: boolean }
 export interface NexusStatus { mode: "api-key" | "session" | "none"; api_key: boolean; session: boolean; user?: NexusUser; problem?: string }
 export interface SessionCapture { cookies?: number; names?: string[]; has_session: boolean; has_cf: boolean; live?: boolean; changed?: boolean; renewed?: boolean }
@@ -56,6 +57,8 @@ export const api = {
   availableGames: () => invoke<AvailableGame[]>("available_games"),
   gameAdd: (id: string, path?: string) => invoke("game_add", { id, path: path ?? null }),
   overview: (id: string) => invoke<Overview>("game_overview", { id }),
+  diskUsage: (game: string) => invoke<DiskUsage>("disk_usage", { game }),
+  downloadsClean: (game: string) => invoke<{ removed: number; bytes: number }>("downloads_clean", { game }),
   mods: (game: string) => invoke<ModInfo[]>("mods", { game }),
   modInstall: (game: string, source: string) => invoke<{ name: string; files: number; layout: string[] }>("mod_install", { game, source }),
   modSetEnabled: (game: string, name: string, enabled: boolean) => invoke("mod_set_enabled", { game, name, enabled }),

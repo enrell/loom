@@ -46,6 +46,10 @@ export const settingsPage: Page = {
         </div>
       </form>
       <div class="setting">
+        <div><div class="label">Keep downloaded archives</div><div class="help">Off: once a mod from Nexus Mods is installed, its archive is deleted, so the mod doesn't take space twice. It is downloaded again if the mod is ever reinstalled.</div></div>
+        <div class="ctl"><span class="switch${s.keep_downloads ? " on" : ""}" id="keep-dl-switch" role="switch" aria-checked="${s.keep_downloads ? "true" : "false"}" title="Keep downloaded archives"></span></div>
+      </div>
+      <div class="setting">
         <div><div class="label">Mod Manager Download links</div><div class="help">Open nxm:// links from nexusmods.com in Loom, from any browser.</div></div>
         <div class="ctl"><button class="btn" id="nxm-reg">${icon("link")}Handle nxm:// links</button></div>
       </div>
@@ -146,6 +150,16 @@ export const settingsPage: Page = {
       settingsPage.render(el);
     });
     el.querySelector("#key-clear")?.addEventListener("click", async () => { await attempt(() => api.settingsSet("nexus_api_key", null)); resetNexusStatus(); settingsPage.render(el); });
+    const keep = el.querySelector<HTMLElement>("#keep-dl-switch")!;
+    keep.addEventListener("click", async () => {
+      const next = !keep.classList.contains("on");
+      keep.classList.toggle("on", next);
+      keep.setAttribute("aria-checked", String(next));
+      if ((await attempt(() => api.settingsSet("keep_downloads", next ? "true" : "false"))) === undefined) {
+        keep.classList.toggle("on", !next);
+        keep.setAttribute("aria-checked", String(!next));
+      }
+    });
     const adult = el.querySelector<HTMLElement>("#adult-switch");
     adult?.addEventListener("click", async () => {
       const next = !adult.classList.contains("on");

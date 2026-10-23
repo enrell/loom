@@ -61,7 +61,11 @@ description says a specific file is needed.
 `loom_nxm_download` takes an `nxm://` link ("Mod Manager Download" button).
 Downloads are named `<mod>-<id>-<file>.<ext>`, reused when already present, and
 refused up front when the disk can't hold them (`loom_downloads` lists them,
-`loom_downloads_clean` frees the space; mods stay installed).
+`loom_downloads_clean` frees the space; mods stay installed). Once its mod is
+installed, a Nexus archive is deleted (setting `keep_downloads` keeps them),
+except when FOMOD answers were guessed; `loom_fomod_options` and
+`loom_mod_reinstall` download it again when needed. `loom_disk_usage` says
+where the space goes when the user asks what is filling the disk.
 
 From a file the user already has: `loom_mod_install` with the archive path
 (.zip/.7z/.rar) or a folder; `name` renames, `replace` overwrites a mod of the

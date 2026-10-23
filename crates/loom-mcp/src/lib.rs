@@ -230,7 +230,7 @@ fn tools() -> Vec<Tool> {
                 let choices = strings(a, "choices");
                 let outcome = match (opt_str(a, "source"), opt_str(a, "mod")) {
                     (Some(s), _) => g.fomod_options(std::path::Path::new(s), &choices)?,
-                    (None, Some(m)) => g.fomod_options_for_mod(m, &choices)?,
+                    (None, Some(m)) => l.fomod_options_for_mod(str_arg(a, "game")?, m, &choices, &mut |_, _| {})?,
                     (None, None) => return Err(Error::invalid("pass source (an archive) or mod (an installed mod)")),
                 };
                 Ok(match outcome {
@@ -601,6 +601,12 @@ fn tools() -> Vec<Tool> {
             params: &[GAME],
             handler: |l, a| to_json(l.game(str_arg(a, "game")?)?.clean_downloads()?),
         },
+        Tool {
+            name: "loom_disk_usage",
+            description: "Where the game's library space goes, in bytes: installed mods, downloaded archives (freeable with loom_downloads_clean), the overwrite folder, and free space on the drive. Use it to answer 'what is filling my disk' with real numbers.",
+            params: &[GAME],
+            handler: |l, a| to_json(l.game(str_arg(a, "game")?)?.disk_usage()?),
+        },
     ]
 }
 
@@ -740,6 +746,7 @@ mod tests {
             "loom_nexus_install_many",
             "loom_downloads",
             "loom_downloads_clean",
+            "loom_disk_usage",
         ] {
             assert_eq!(tool(name)["inputSchema"]["type"], "object");
         }

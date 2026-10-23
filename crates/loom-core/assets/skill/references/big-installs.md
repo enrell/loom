@@ -37,8 +37,8 @@ FOMODs, placement and verification.
 - A failed batch item doesn't need an immediate retry. Collect failures, retry
   once at the end, report what's left.
 - Stop and tell the user when the batch says Cloudflare, credentials, or disk
-  space: nothing you do in a loop fixes those. `loom_downloads_clean` frees
-  space if archives are the cause.
+  space: nothing you do in a loop fixes those. `loom_disk_usage` shows whether
+  archives are the cause, and `loom_downloads_clean` frees them.
 - Never read `config.toml`, or print the Nexus API key or cookies.
 - Don't ask questions mid-way if the user said not to. Make the decision, note it
   in the final report, and pick the safer option (the one that keeps the game

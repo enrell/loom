@@ -457,6 +457,8 @@ enum DownloadsCmd {
     List { game: String },
     /// Delete every archive (mods stay installed).
     Clean { game: String },
+    /// Where the library's disk space goes: mods, downloads, overwrite.
+    Usage { game: String },
 }
 
 fn main() -> ExitCode {
@@ -764,7 +766,7 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                 let g = loom.game(&game)?;
                 let outcome = match (&source, &mod_name) {
                     (Some(s), _) => g.fomod_options(s, &choices)?,
-                    (None, Some(m)) => g.fomod_options_for_mod(m, &choices)?,
+                    (None, Some(m)) => loom.fomod_options_for_mod(&game, m, &choices, &mut |_, _| {})?,
                     (None, None) => return Err(Error::invalid("pass an archive or folder, or --mod <installed mod>")),
                 };
                 match outcome {
@@ -973,6 +975,20 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
             DownloadsCmd::Clean { game } => {
                 let c = loom.game(&game)?.clean_downloads()?;
                 Out::new(&c, format!("removed {} archive(s), freeing {}", c.removed, mb(c.bytes)))
+            }
+            DownloadsCmd::Usage { game } => {
+                let u = loom.game(&game)?.disk_usage()?;
+                let mut text = format!(
+                    "{:>9}  mods\n{:>9}  downloads ({} archive(s); `loom downloads clean` frees them)\n{:>9}  overwrite",
+                    mb(u.mods),
+                    mb(u.downloads),
+                    u.download_files,
+                    mb(u.overwrite)
+                );
+                if let Some(free) = u.free {
+                    let _ = write!(text, "\n{:>9}  free on the drive", mb(free));
+                }
+                Out::new(&u, text)
             }
         },
 

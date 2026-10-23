@@ -42,6 +42,12 @@ pub struct Config {
     /// The desktop offers the switch only while a Nexus account is signed in.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub show_adult_images: bool,
+    /// Keep each archive in the downloads folder after its mod is installed. Off (the default), an archive
+    /// downloaded from Nexus Mods is deleted once installed: the game uses the installed mod, and the archive
+    /// is downloaded again if the mod is reinstalled. An archive whose FOMOD answers were guessed stays until
+    /// the mod is reinstalled with answers.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_downloads: bool,
 }
 
 impl Config {

@@ -99,6 +99,22 @@ async fn game_overview(app: State<'_, App>, id: String) -> Res<Value> {
     }))
 }
 
+// ---------------------------------------------------------------- disk space
+
+/// Where the game's library space goes. Walks the mods folder, so it runs off the UI thread.
+#[tauri::command]
+async fn disk_usage(app: State<'_, App>, game: String) -> Res<Value> {
+    let home = app.home.clone();
+    blocking(move || json(Loom::open(&home).map_err(s)?.game(&game).map_err(s)?.disk_usage().map_err(s)?)).await
+}
+
+/// Deletes the downloaded archives; installed mods stay.
+#[tauri::command]
+async fn downloads_clean(app: State<'_, App>, game: String) -> Res<Value> {
+    let home = app.home.clone();
+    blocking(move || json(Loom::open(&home).map_err(s)?.game(&game).map_err(s)?.clean_downloads().map_err(s)?)).await
+}
+
 // ---------------------------------------------------------------- mods
 
 #[tauri::command]
@@ -265,6 +281,7 @@ async fn settings(app: State<'_, App>) -> Res<Value> {
         "mount_available": loom_core::launch::mount_available(),
         "agents_wizard_seen": l.config.agents_wizard_seen,
         "show_adult_images": l.config.show_adult_images,
+        "keep_downloads": l.config.keep_downloads,
         "home": l.home(),
     }))
 }
@@ -282,6 +299,7 @@ async fn settings_set(app: State<'_, App>, key: String, value: Option<String>) -
         "show_adult_images" => {
             l.config.show_adult_images = v.as_deref().is_some_and(truthy);
         }
+        "keep_downloads" => l.config.keep_downloads = v.as_deref().is_some_and(truthy),
         _ => return Err(format!("unknown setting {key}")),
     }
     l.save_config().map_err(s)
@@ -744,6 +762,8 @@ fn main() {
             available_games,
             game_add,
             game_overview,
+            disk_usage,
+            downloads_clean,
             mods,
             mod_install,
             mod_set_enabled,

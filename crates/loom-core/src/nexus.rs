@@ -1192,6 +1192,26 @@ impl Loom {
         game.install_mod(&d.archive, &opts)
     }
 
+    /// [`Game::fomod_options_for_mod`], downloading the archive again from Nexus when it is gone: Loom
+    /// deletes an archive once its mod is installed (see [`crate::config::Config::keep_downloads`]).
+    pub fn fomod_options_for_mod(
+        &self,
+        game_id: &str,
+        name: &str,
+        choices: &[String],
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<Option<crate::fomod::Outcome>> {
+        let game = self.game(game_id)?;
+        let meta = game.mod_meta(name)?;
+        let gone = !meta.source.as_deref().is_some_and(|s| Path::new(s).exists());
+        let Some((mod_id, Some(file_id))) = meta.nexus.as_ref().map(|n| (n.mod_id, n.file_id)).filter(|_| gone) else {
+            return game.fomod_options_for_mod(name, choices);
+        };
+        let dl = DownloadOptions { install: false, ..DownloadOptions::default() };
+        let d = self.nexus_download_with(game_id, mod_id, Some(file_id), &dl, progress)?;
+        game.fomod_options(&d.archive, choices)
+    }
+
     /// Resolves where to download `file` from, trying the API key first
     /// (Premium) and the captured session otherwise (free).
     fn resolve_uri(&self, domain: &str, mod_id: u64, file: &ModFile) -> Result<(String, String)> {
@@ -1754,6 +1774,22 @@ pub struct Cleaned {
     pub bytes: u64,
 }
 
+/// Where a game's disk space goes in its library, counted the way the drive counts it.
+#[derive(Debug, Clone, Serialize)]
+pub struct DiskUsage {
+    /// The installed mods: what the game uses.
+    pub mods: u64,
+    /// Archives in the downloads folder. The installed mods don't need them; [`Game::clean_downloads`]
+    /// frees this.
+    pub downloads: u64,
+    pub download_files: usize,
+    /// What the game and its tools wrote while running, in the active profile.
+    pub overwrite: u64,
+    /// Free space left on the drive holding the library.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub free: Option<u64>,
+}
+
 impl Game {
     /// Archives in the downloads folder, largest first, with the mods that
     /// were installed from each.
@@ -1782,6 +1818,18 @@ impl Game {
         }
         out.sort_by_key(|d| std::cmp::Reverse(d.bytes));
         Ok(out)
+    }
+
+    /// How much space the mods, the downloaded archives and the overwrite folder take.
+    pub fn disk_usage(&self) -> Result<DiskUsage> {
+        let downloads = self.downloads()?;
+        Ok(DiskUsage {
+            mods: fsx::dir_size(&self.mods_dir()),
+            downloads: downloads.iter().map(|d| d.bytes).sum(),
+            download_files: downloads.len(),
+            overwrite: fsx::dir_size(&self.overwrite_dir()),
+            free: fsx::free_space(self.library_dir()),
+        })
     }
 
     /// Deletes every archive in the downloads folder. Installed mods are

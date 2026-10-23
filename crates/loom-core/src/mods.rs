@@ -96,6 +96,9 @@ pub struct Installed {
     /// Things that went differently than asked (an installer that was ignored…).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// The downloaded archive was deleted once installed (see `Config::keep_downloads`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub archive_removed: bool,
 }
 
 /// The answers given to an archive's FOMOD installer.
@@ -230,6 +233,7 @@ impl Game {
         write_toml(&self.meta_path(&name), &meta)?;
         let active = self.active_profile().to_owned();
         self.for_each_profile(|p, profile| profile.insert(&name, p == active, 0))?;
+        let archive_removed = self.drop_installed_archive(source, &meta, placed.fomod.as_ref());
         Ok(Installed {
             name,
             files: placed.rels.len(),
@@ -238,7 +242,28 @@ impl Game {
             fomod: placed.fomod,
             contents: placed.contents,
             warnings: placed.warnings,
+            archive_removed,
         })
+    }
+
+    /// Deletes the archive a mod was just installed from, so a mod is not kept twice (once packed, once
+    /// installed). It stays when [`crate::config::Config::keep_downloads`] is on, when it is not one of
+    /// Loom's own downloads (an archive the user picked is theirs), when it can't be downloaded again (no
+    /// Nexus file), or when FOMOD answers were guessed: changing them reads the archive again.
+    fn drop_installed_archive(&self, source: &Path, meta: &ModMeta, fomod: Option<&FomodSummary>) -> bool {
+        if self.loom.config.keep_downloads
+            || meta.nexus.as_ref().is_none_or(|n| n.file_id.is_none())
+            || fomod.is_some_and(|f| !f.guessed.is_empty())
+            || !source.is_file()
+        {
+            return false;
+        }
+        let downloads = self.downloads_dir().canonicalize();
+        let in_downloads = matches!(
+            (source.parent().map(Path::canonicalize), downloads),
+            (Some(Ok(dir)), Ok(downloads)) if dir == downloads
+        );
+        in_downloads && std::fs::remove_file(source).is_ok()
     }
 
     /// Extracts `source` into `staging` and places its content into `built`:
@@ -982,6 +1007,94 @@ mod tests {
         assert_eq!(r.files, 2);
         // Reading the installer left no stray folders behind.
         assert!(crate::mods::list_names(&w.game.mods_dir()).unwrap().iter().all(|n| n == "FromZip"));
+    }
+
+    // ------------------------------------------------------------ archives after installing
+
+    /// A zip at `path` holding `files`.
+    fn zip_at(path: &Path, files: &[(&str, &[u8])]) -> PathBuf {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (name, bytes) in files {
+            z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut z, bytes).unwrap();
+        }
+        z.finish().unwrap();
+        path.to_path_buf()
+    }
+
+    fn from_nexus(name: &str) -> InstallOptions {
+        InstallOptions {
+            name: Some(name.into()),
+            replace: true,
+            meta: ModMeta {
+                nexus: Some(NexusRef { game: "skyrimspecialedition".into(), mod_id: 1, file_id: Some(2) }),
+                ..ModMeta::default()
+            },
+            ..InstallOptions::default()
+        }
+    }
+
+    const PLAIN: &[(&str, &[u8])] = &[("meshes/a.nif", b"n")];
+
+    #[test]
+    fn a_nexus_download_is_deleted_once_installed() {
+        let w = world();
+        let archive = zip_at(&w.game.downloads_dir().join("a-1-2.zip"), PLAIN);
+        let r = w.game.install_mod(&archive, &from_nexus("A")).unwrap();
+        assert!(r.archive_removed && !archive.exists());
+        assert!(w.mod_file("A", "Data/meshes/a.nif").is_file(), "the mod itself is installed");
+        // Reinstalling knows where it came from, to download it again.
+        assert_eq!(w.game.mod_meta("A").unwrap().source.as_deref(), Some(archive.display().to_string().as_str()));
+    }
+
+    #[test]
+    fn archives_that_should_stay_are_kept() {
+        let mut w = world();
+        // The user's own archive, outside the downloads folder.
+        let theirs = zip_at(&w.root.join("mine").join("a.zip"), PLAIN);
+        assert!(!w.game.install_mod(&theirs, &from_nexus("Theirs")).unwrap().archive_removed);
+        assert!(theirs.exists());
+        // A download with no Nexus file to fetch again.
+        let local = zip_at(&w.game.downloads_dir().join("local.zip"), PLAIN);
+        let opts = InstallOptions { name: Some("Local".into()), ..InstallOptions::default() };
+        assert!(!w.game.install_mod(&local, &opts).unwrap().archive_removed);
+        assert!(local.exists());
+        // A FOMOD whose answer was guessed: changing it reads the archive again.
+        let guess = r#"<config><moduleName>Pick</moduleName><installSteps><installStep name="Main"><optionalFileGroups>
+<group name="Color" type="SelectExactlyOne"><plugins>
+<plugin name="Red"><files><folder source="red" destination="" /></files><typeDescriptor><type name="Optional"/></typeDescriptor></plugin>
+<plugin name="Blue"><files><folder source="blue" destination="" /></files><typeDescriptor><type name="Optional"/></typeDescriptor></plugin>
+</plugins></group></optionalFileGroups></installStep></installSteps></config>"#;
+        let fomod = zip_at(
+            &w.game.downloads_dir().join("pick-1-2.zip"),
+            &[("fomod/ModuleConfig.xml", guess.as_bytes()), ("red/meshes/r.nif", b"r"), ("blue/meshes/b.nif", b"b")],
+        );
+        let r = w.game.install_mod(&fomod, &from_nexus("Pick")).unwrap();
+        assert!(!r.fomod.unwrap().guessed.is_empty(), "the test needs a guessed answer");
+        assert!(!r.archive_removed && fomod.exists());
+        // Answered, it goes.
+        let answered = InstallOptions { choices: vec!["Blue".into()], ..from_nexus("Pick") };
+        assert!(w.game.install_mod(&fomod, &answered).unwrap().archive_removed);
+        // And when the user asked to keep downloads, nothing goes.
+        w.game.loom.config.keep_downloads = true;
+        let kept = zip_at(&w.game.downloads_dir().join("b-1-2.zip"), PLAIN);
+        assert!(!w.game.install_mod(&kept, &from_nexus("B")).unwrap().archive_removed);
+        assert!(kept.exists());
+    }
+
+    #[test]
+    fn disk_usage_counts_mods_downloads_and_overwrite() {
+        let w = world();
+        let archive = zip_at(&w.game.downloads_dir().join("kept.zip"), PLAIN);
+        let opts = InstallOptions { name: Some("K".into()), ..InstallOptions::default() };
+        w.game.install_mod(&archive, &opts).unwrap();
+        std::fs::create_dir_all(w.game.overwrite_dir()).unwrap();
+        std::fs::write(w.game.overwrite_dir().join("log.txt"), b"12345").unwrap();
+        let u = w.game.disk_usage().unwrap();
+        assert_eq!(u.mods, 1);
+        assert_eq!((u.downloads, u.download_files), (std::fs::metadata(&archive).unwrap().len(), 1));
+        assert_eq!(u.overwrite, 5);
     }
 
     #[test]

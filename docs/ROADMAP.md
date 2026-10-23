@@ -443,8 +443,12 @@ the feature, not a follow-up.
 **Why.** Mod libraries reach hundreds of gigabytes. Users need to know where the
 space went and how to reclaim it without breaking a profile.
 
-**Today.** `downloads clean` deletes every archive. There is no size view, no
-library move, and no free-space check.
+**Today.** `downloads usage` (and the desktop's Downloads page) shows what the
+mods, archives and overwrite folder take, and `downloads clean` deletes every
+archive. A Nexus archive is deleted once its mod is installed, unless
+`keep_downloads` is set or its FOMOD answers were guessed. Downloads are
+refused up front when the drive can't hold them. There is no per-mod size view
+and no library move.
 
 **Scope.**
 
