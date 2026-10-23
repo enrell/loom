@@ -49,6 +49,7 @@ pub struct Session {
 
 /// What a login achieved, for the CLI and the MCP tool.
 #[derive(Debug, Clone, Serialize)]
+#[allow(clippy::struct_excessive_bools)] // a report: each flag is an independent fact
 pub struct Login {
     pub names: Vec<String>,
     pub user_agent: String,
@@ -484,10 +485,10 @@ fn renew_with(browser: &mut Browser, port: u16, opts: &Options, planted: &[(Stri
     // A dead clearance was not planted, so a real browser gets a new one when
     // Cloudflare challenges. A trusted browser may load the page with no
     // challenge at all; either way, stop once the interstitial is gone.
-    if let Err(e) = wait_described(&mut cdp, opts.timeout, &mut page_ready, where_it_is, "the site to finish loading") {
-        if matches!(e, Error::Network(_)) || on_challenge(&mut cdp) {
-            return Err(e);
-        }
+    if let Err(e) = wait_described(&mut cdp, opts.timeout, &mut page_ready, where_it_is, "the site to finish loading")
+        && (matches!(e, Error::Network(_)) || on_challenge(&mut cdp))
+    {
+        return Err(e);
     }
 
     cdp.send("Page.navigate", json!({ "url": ACCOUNT_PAGE }))?;
@@ -545,6 +546,7 @@ fn finish_session(cdp: &mut Cdp, missing_session: &str) -> Result<Session> {
 }
 
 /// The games page has loaded and is not sitting on a Cloudflare interstitial.
+#[allow(clippy::unnecessary_wraps)] // the shape `wait_described` polls
 fn page_ready(cdp: &mut Cdp) -> Result<bool> {
     if on_challenge(cdp) {
         return Ok(false);

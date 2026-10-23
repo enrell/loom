@@ -2811,7 +2811,7 @@ dependencies = [
 
 [[package]]
 name = "open-vfs"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "openssl-macros"
@@ -2826,7 +2826,7 @@ dependencies = [
 
 [[package]]
 name = "openvfs-winfsp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "open-vfs",
  "windows-sys 0.61.2",

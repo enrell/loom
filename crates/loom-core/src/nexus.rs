@@ -659,7 +659,7 @@ impl Loom {
             && let Some(header) = self.stored_nexus_pair().0.filter(|s| !s.trim().is_empty())
         {
             match login::renew(opts, &header) {
-                Ok(session) => return Ok(self.store_nexus_session(session, true)?),
+                Ok(session) => return self.store_nexus_session(session, true),
                 // A dead account, or cookies that never held one, is the only
                 // reason to open the password form. A challenge that did not
                 // finish is returned as-is.
@@ -1597,18 +1597,13 @@ struct Prepared {
 }
 
 /// What the page said about a mod, plus whether that list could be read.
+#[derive(Default)]
 struct PageFacts {
     summary: Option<ModSummary>,
     requirements: Vec<ModRequirement>,
     dlc_requirements: Vec<DlcRequirement>,
     /// The requirements query failed. The download still proceeds.
     requirements_unreadable: bool,
-}
-
-impl Default for PageFacts {
-    fn default() -> Self {
-        Self { summary: None, requirements: Vec::new(), dlc_requirements: Vec::new(), requirements_unreadable: false }
-    }
 }
 
 impl PageFacts {
