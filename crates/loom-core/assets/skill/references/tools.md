@@ -11,6 +11,15 @@ Typical tools: SSE Auto Translator, xEdit (merged patches), BodySlide (built
 meshes), Pandora/Nemesis (animations). Rebuild generated output after adding or
 removing the mods it depends on, and keep the generated mod enabled.
 
+Installing a tool: most come from Nexus like any mod (BodySlide, Pandora). A
+tool that refuses to run from inside the game folder (DynDOLOD and its TexGen)
+is installed into Loom's programs folder (`C:\Loom\tools` on Windows; DynDOLOD
+also refuses folders under the user profile) instead of as a mod: the install
+result has `tool_dir` and no mod appears. Loom always searches that folder; a
+tool from outside Nexus can be unpacked there too. TexGen and DynDOLOD write to
+their own output folders; after each run Loom moves that output (or its zip)
+into the tool's "Generated - <tool>" mod.
+
 ### Translating a modlist (e.g. Skyrim with SSE Auto Translator)
 
 Run the translator, let it match every installed mod with its published

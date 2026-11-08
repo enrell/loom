@@ -55,6 +55,13 @@ description says a specific file is needed.
    `dependencies` lists required mods that are missing, disabled, outside
    Nexus, or DLC. A missing one carries the Nexus name and mod id: a plugin
    file is often not named after the mod. Install those, then continue.
+   Requirements of the other edition (SKSEVR on Skyrim SE) are left out;
+   `optional: true` ones are the author's extras, so mention them instead of
+   installing them.
+   Nexus requirements don't cover patches for mods already in the list: when
+   a new mod overlaps one you have (a UI replacing the same menus, two follower
+   frameworks, two loot menus), read `loom_mod_conflicts` after the install
+   and keep one.
 5. `loom_load_order_sort` once at the end, then the doctor loop
    (`references/doctor.md`).
 

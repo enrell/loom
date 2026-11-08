@@ -25,6 +25,22 @@ pub struct Instance {
     pub path: PathBuf,
     /// Active profile.
     pub profile: String,
+    /// Programs the user added to start inside the game's view.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<Program>,
+}
+
+/// A program the user starts inside the game's virtual view (a tool or a
+/// second launcher that no plugin knows about).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Program {
+    pub id: String,
+    pub name: String,
+    /// Absolute path of the executable.
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
 }
 
 impl Instance {
@@ -34,6 +50,9 @@ impl Instance {
         let mut i = self.clone();
         if crate::wsl::inside() {
             i.path = crate::wsl::to_linux(&i.path);
+            for p in &mut i.programs {
+                p.path = crate::wsl::to_linux(&p.path);
+            }
         }
         i
     }
@@ -44,6 +63,9 @@ impl Instance {
         let mut i = self.clone();
         if crate::wsl::inside() {
             i.path = crate::wsl::to_windows(&i.path);
+            for p in &mut i.programs {
+                p.path = crate::wsl::to_windows(&p.path);
+            }
         }
         i
     }
@@ -78,6 +100,26 @@ impl Loom {
 
     pub fn home(&self) -> &Path {
         &self.home
+    }
+
+    /// Where programs that must stay out of the game folder (`outside_game`
+    /// tools) are installed. DynDOLOD also refuses any folder under the user
+    /// profile, where the default library is, so on Windows the default
+    /// library uses `C:\Loom\tools`; another library keeps its own `tools`.
+    pub fn programs_dir(&self) -> PathBuf {
+        let windows_root = || {
+            let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+            PathBuf::from(format!("{drive}\\Loom\\tools"))
+        };
+        if self.home != crate::paths::default_home() {
+            self.home.join("tools")
+        } else if cfg!(windows) {
+            windows_root()
+        } else if crate::wsl::inside() {
+            crate::wsl::to_linux(Path::new("C:\\Loom\\tools"))
+        } else {
+            self.home.join("tools")
+        }
     }
 
     pub fn save_config(&self) -> Result<()> {
@@ -150,7 +192,7 @@ impl Loom {
         for sub in ["mods", "downloads", "profiles"] {
             std::fs::create_dir_all(dir.join(sub)).ctx(|| format!("creating {}", dir.display()))?;
         }
-        let instance = Instance { game: id.into(), path, profile: "default".into() };
+        let instance = Instance { game: id.into(), path, profile: "default".into(), programs: Vec::new() };
         write_toml(&instance_path, &instance.stored())?;
         let game = Game { dir, instance, plugin, loom: self.clone() };
         if !game.profile_dir("default").exists() {
@@ -334,7 +376,49 @@ impl Game {
             return Err(Error::UnknownProfile(name.into()));
         }
         self.instance.profile = name.into();
-        write_toml(&self.dir.join("instance.toml"), &self.instance)
+        self.save_instance()
+    }
+
+    fn save_instance(&self) -> Result<()> {
+        write_toml(&self.dir.join("instance.toml"), &self.instance.stored())
+    }
+
+    /// The programs added to start in this game's view.
+    pub fn programs(&self) -> &[Program] {
+        &self.instance.programs
+    }
+
+    /// Adds a program to start in the game's view. The id comes from the name.
+    pub fn add_program(&mut self, name: &str, path: &Path, args: Vec<String>) -> Result<Program> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::invalid("a program needs a name"));
+        }
+        let path = std::path::absolute(path).ctx(|| format!("resolving {}", path.display()))?;
+        if !path.is_file() {
+            return Err(Error::invalid(format!("{} is not a file", path.display())));
+        }
+        let slug: String =
+            name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+        let mut id = format!("prog-{}", slug.trim_matches('-'));
+        let mut n = 2;
+        while self.instance.programs.iter().any(|p| p.id == id) || self.spec().executables.iter().any(|e| e.id == id) {
+            id = format!("prog-{}-{n}", slug.trim_matches('-'));
+            n += 1;
+        }
+        let program = Program { id, name: name.into(), path, args };
+        self.instance.programs.push(program.clone());
+        self.save_instance()?;
+        Ok(program)
+    }
+
+    pub fn remove_program(&mut self, id: &str) -> Result<()> {
+        let before = self.instance.programs.len();
+        self.instance.programs.retain(|p| p.id != id);
+        if self.instance.programs.len() == before {
+            return Err(Error::invalid(format!("no program {id:?}")));
+        }
+        self.save_instance()
     }
 
     pub fn remove_profile(&self, name: &str) -> Result<()> {
@@ -357,5 +441,37 @@ impl Game {
             p.save(&dir)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testutil::world;
+
+    #[test]
+    fn programs_are_kept_with_the_game_and_can_be_removed() {
+        let mut w = world();
+        let exe = w.folder("loot", &[("LOOT.exe", b"MZ")]).join("LOOT.exe");
+        let p = w.game.add_program("LOOT", &exe, vec!["--auto-sort".into()]).unwrap();
+        assert_eq!(p.id, "prog-loot");
+        assert_eq!(w.game.add_program("LOOT", &exe, vec![]).unwrap().id, "prog-loot-2");
+
+        // A fresh handle reads them back from instance.toml.
+        let again = w.game.loom.game("testgame").unwrap();
+        assert_eq!(again.programs().len(), 2);
+        assert_eq!(again.programs()[0].args, ["--auto-sort"]);
+        assert_eq!(again.programs()[0].path, exe);
+
+        w.game.remove_program("prog-loot").unwrap();
+        assert_eq!(w.game.loom.game("testgame").unwrap().programs().len(), 1);
+        assert!(w.game.remove_program("prog-loot").is_err());
+    }
+
+    #[test]
+    fn a_program_must_be_a_file_with_a_name() {
+        let mut w = world();
+        let exe = w.folder("x", &[("a.exe", b"MZ")]).join("a.exe");
+        assert!(w.game.add_program("  ", &exe, vec![]).is_err());
+        assert!(w.game.add_program("Missing", &w.root.join("nope.exe"), vec![]).is_err());
     }
 }

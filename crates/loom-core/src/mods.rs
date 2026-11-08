@@ -48,6 +48,10 @@ pub struct NexusRef {
     pub mod_id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_id: Option<u64>,
+    /// The file's name on Nexus ("Icy Mesh Remaster - Meshes"): tells a new
+    /// build of the same file from another main file of the mod.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
 }
 
 /// A mod as listed in the active profile.
@@ -99,6 +103,10 @@ pub struct Installed {
     /// The downloaded archive was deleted once installed (see `Config::keep_downloads`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub archive_removed: bool,
+    /// The archive was a program that must not sit in the game folder
+    /// (`outside_game` in its plugin): it went here instead of becoming a mod.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_dir: Option<PathBuf>,
 }
 
 /// The answers given to an archive's FOMOD installer.
@@ -163,14 +171,16 @@ impl Game {
 
     fn mod_info(&self, name: &str, priority: usize, enabled: bool) -> ModInfo {
         let dir = self.mods_dir().join(name);
-        let files = fsx::walk_files(&dir).unwrap_or_default();
-        let files: Vec<&String> = files.iter().filter(|f| *f != META_FILE).collect();
-        let bytes = files.iter().filter_map(|f| std::fs::metadata(join_rel(&dir, f)).ok()).map(|m| m.len()).sum();
+        let (mut files, mut bytes) = fsx::file_stats(&dir);
+        if let Some(meta) = std::fs::metadata(dir.join(META_FILE)).ok().filter(std::fs::Metadata::is_file) {
+            files -= 1;
+            bytes -= meta.len();
+        }
         ModInfo {
             name: name.into(),
             priority,
             enabled,
-            files: files.len(),
+            files,
             bytes,
             meta: read_toml(&self.meta_path(name)).unwrap_or_default(),
             missing: !dir.is_dir(),
@@ -223,6 +233,11 @@ impl Game {
                 return Err(e);
             }
         };
+        if let Some(folder) = self.outside_game_folder(&placed)? {
+            let result = self.install_tool(source, opts, &built, &folder, placed);
+            let _ = std::fs::remove_dir_all(&built);
+            return result;
+        }
         if replaced {
             std::fs::remove_dir_all(&target).ctx(|| format!("replacing {}", target.display()))?;
         }
@@ -243,6 +258,73 @@ impl Game {
             contents: placed.contents,
             warnings: placed.warnings,
             archive_removed,
+            tool_dir: None,
+        })
+    }
+
+    /// The folder (relative to the built mod) of an `outside_game` tool when
+    /// the archive holds nothing else.
+    fn outside_game_folder(&self, placed: &Placed) -> Result<Option<String>> {
+        let exes: Vec<String> = self
+            .tool_specs()?
+            .into_iter()
+            .filter(|t| t.outside_game)
+            .flat_map(|t| t.exe)
+            .map(|e| e.to_ascii_lowercase())
+            .collect();
+        let Some(exe) = placed.rels.values().find(|r| {
+            let file = r.rsplit('/').next().unwrap_or(r);
+            exes.contains(&file.to_ascii_lowercase())
+        }) else {
+            return Ok(None);
+        };
+        let folder = exe.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
+        let inside = |r: &String| folder.is_empty() || r.len() > folder.len() && r.starts_with(&format!("{folder}/"));
+        Ok(placed.rels.values().all(inside).then_some(folder))
+    }
+
+    /// Moves an `outside_game` tool from `built/folder` to
+    /// [`crate::library::Loom::programs_dir`], where [`Game::find_tool_exe`] looks.
+    fn install_tool(
+        &self,
+        source: &Path,
+        opts: &InstallOptions,
+        built: &Path,
+        folder: &str,
+        placed: Placed,
+    ) -> Result<Installed> {
+        let name = folder
+            .rsplit('/')
+            .next()
+            .filter(|n| !n.is_empty() && *n != "Data")
+            .map_or_else(|| opts.name.clone().unwrap_or_else(|| crate::archive::stem(source)), str::to_owned);
+        let tools = self.loom.programs_dir();
+        std::fs::create_dir_all(&tools).ctx(|| format!("creating {}", tools.display()))?;
+        let dest = tools.join(&name);
+        let replaced = dest.exists();
+        if replaced {
+            std::fs::remove_dir_all(&dest).ctx(|| format!("replacing {}", dest.display()))?;
+        }
+        let from = if folder.is_empty() { built.to_path_buf() } else { built.join(folder) };
+        std::fs::rename(&from, &dest).ctx(|| format!("moving the program into {}", dest.display()))?;
+        let mut meta = opts.meta.clone();
+        meta.source.get_or_insert_with(|| source.display().to_string());
+        let archive_removed = self.drop_installed_archive(source, &meta, placed.fomod.as_ref());
+        let mut layout = placed.layout;
+        layout.push(format!(
+            "a program that must stay outside the game folder: installed to {} (not as a mod)",
+            dest.display()
+        ));
+        Ok(Installed {
+            name,
+            files: placed.rels.len(),
+            layout,
+            replaced,
+            fomod: placed.fomod,
+            contents: Contents::default(),
+            warnings: placed.warnings,
+            archive_removed,
+            tool_dir: Some(dest),
         })
     }
 
@@ -1028,7 +1110,12 @@ mod tests {
             name: Some(name.into()),
             replace: true,
             meta: ModMeta {
-                nexus: Some(NexusRef { game: "skyrimspecialedition".into(), mod_id: 1, file_id: Some(2) }),
+                nexus: Some(NexusRef {
+                    game: "skyrimspecialedition".into(),
+                    mod_id: 1,
+                    file_id: Some(2),
+                    file_name: None,
+                }),
                 ..ModMeta::default()
             },
             ..InstallOptions::default()
@@ -1046,6 +1133,27 @@ mod tests {
         assert!(w.mod_file("A", "Data/meshes/a.nif").is_file(), "the mod itself is installed");
         // Reinstalling knows where it came from, to download it again.
         assert_eq!(w.game.mod_meta("A").unwrap().source.as_deref(), Some(archive.display().to_string().as_str()));
+    }
+
+    #[test]
+    fn a_program_that_refuses_the_game_folder_goes_to_tools() {
+        let w = world();
+        // DynDOLOD 3's archive: one folder with the program and its scripts.
+        let src = w.folder(
+            "DynDOLOD 3 Alpha",
+            &[("DynDOLOD/DynDOLODx64.exe", b"exe"), ("DynDOLOD/Edit Scripts/a.pas", b"pas")],
+        );
+        let r = w.game.install_mod(&src, &InstallOptions::default()).unwrap();
+        let dest = r.tool_dir.expect("installed as a program");
+        assert_eq!(dest.parent(), Some(w.game.loom.home().join("tools").as_path()));
+        assert!(dest.join("DynDOLODx64.exe").is_file() && dest.join("Edit Scripts/a.pas").is_file());
+        assert!(w.game.mods().unwrap().is_empty(), "no mod was made");
+        let spec = w.game.tool_spec("dyndolod").unwrap();
+        assert_eq!(w.game.find_tool_exe(&spec), Some(dest.join("DynDOLODx64.exe")));
+        // Next to game files it stays a mod: only the tool alone is moved.
+        let mixed = w.folder("Mixed", &[("DynDOLOD/DynDOLODx64.exe", b"exe"), ("meshes/a.nif", b"n")]);
+        let r = w.game.install_mod(&mixed, &InstallOptions::default()).unwrap();
+        assert!(r.tool_dir.is_none() && w.mod_file("Mixed", "Data/meshes/a.nif").is_file());
     }
 
     #[test]

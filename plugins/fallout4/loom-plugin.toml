@@ -62,5 +62,22 @@ agent_notes = """xEdit edits plugins directly. Run it inside the view so it sees
 id = "bodyslide"
 name = "BodySlide"
 description = "Builds body and outfit meshes."
-exe = ["BodySlide x64.exe"]
+exe = ["BodySlide x64.exe", "BodySlide.exe"]
 homepage = "https://www.nexusmods.com/fallout4/mods/25"
+
+# BodySlide looks the game up in the registry (store builds such as GOG are
+# not there) and asks on every start; point it at the game Loom shows it.
+[[tools.patch]]
+file = "Config.xml"
+find = "<TargetGame>-1</TargetGame>"
+replace = "<TargetGame>3</TargetGame>"
+
+[[tools.patch]]
+file = "Config.xml"
+find = "<Fallout4></Fallout4>"
+replace = '<Fallout4>{game}\Data\</Fallout4>'
+
+[[tools.patch]]
+file = "Config.xml"
+find = "<GameDataPath></GameDataPath>"
+replace = '<GameDataPath>{game}\Data\</GameDataPath>'

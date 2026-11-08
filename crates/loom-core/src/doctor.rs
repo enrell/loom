@@ -91,7 +91,7 @@ impl Game {
                             format!("mod {:?} is in the profile but its folder is gone", m.name),
                             Some(format!("loom mod remove {id} \"{}\"", m.name)),
                         ));
-                    } else if m.enabled && crate::fsx::walk_files(&dir).map_or(true, |f| f.is_empty()) {
+                    } else if m.enabled && !crate::fsx::has_files(&dir) {
                         out.push(p(
                             Severity::Warning,
                             "mod-empty",
@@ -120,6 +120,7 @@ impl Game {
         }
         let providers = self.file_providers().unwrap_or_default();
         self.check_native_plugins(&id, &providers, &mut out);
+        self.check_shader_features(&id, &providers, &mut out);
         let conflicts = crate::mods::conflicts_in(providers);
         if !conflicts.is_empty() {
             out.push(p(
@@ -231,6 +232,45 @@ impl Game {
         }
     }
 
+    /// Community Shaders add-ons that overwrite the same feature of a newer
+    /// install: the old `Shaders/Features/<name>.ini` (and the shader files
+    /// beside it) win over the core's, so the feature runs on stale shaders
+    /// and the game recompiles its shader cache for nothing.
+    fn check_shader_features(
+        &self,
+        id: &str,
+        providers: &std::collections::BTreeMap<String, (String, Vec<String>)>,
+        out: &mut Vec<Problem>,
+    ) {
+        for (path, mods) in providers.values().filter(|(path, mods)| {
+            mods.len() > 1
+                && path.to_ascii_lowercase().contains("shaders/features/")
+                && std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("ini"))
+        }) {
+            let version = |m: &str| feature_version(&crate::paths::join_rel(&self.mods_dir().join(m), path));
+            let Some(winner) = version(&mods[0]) else { continue };
+            let Some((newer, newer_version)) =
+                mods[1..].iter().find_map(|m| version(m).filter(|v| *v > winner).map(|v| (m, v)))
+            else {
+                continue;
+            };
+            out.push(p(
+                Severity::Warning,
+                "stale-shader-feature",
+                path,
+                format!(
+                    "{path} is version {} in {:?} (used) but {} in {newer:?} (ignored): the older add-on \
+                     overrides the newer one's shaders. Disable {:?} if {newer:?} already includes this feature",
+                    fmt_version(&winner),
+                    mods[0],
+                    fmt_version(&newer_version),
+                    mods[0],
+                ),
+                Some(format!("loom mod disable {id} \"{}\"", mods[0])),
+            ));
+        }
+    }
+
     /// The script extender's packed version. The loader (`skse64_loader.exe`)
     /// carries no useful version; the extender's own DLL for this game version
     /// (`skse64_1_6_1179.dll`) does. `None` when neither says.
@@ -289,6 +329,17 @@ impl Game {
             ));
         }
     }
+}
+
+/// `Version = 2-0-3` of a Community Shaders feature `.ini`, as numbers.
+fn feature_version(file: &std::path::Path) -> Option<Vec<u32>> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let line = text.lines().find_map(|l| l.trim().strip_prefix("Version"))?;
+    line.trim_start().strip_prefix('=')?.trim().split('-').map(|n| n.trim().parse().ok()).collect()
+}
+
+fn fmt_version(v: &[u32]) -> String {
+    v.iter().map(u32::to_string).collect::<Vec<_>>().join(".")
 }
 
 /// Whether two files differ (by size, then by content).
@@ -382,6 +433,20 @@ mod tests {
         install(&w, "T2", &[("textures/a.dds", b"2")]);
         assert_eq!(problems(&w, "dll-conflict").len(), 2);
         assert_eq!(problems(&w, "file-conflicts").len(), 1);
+    }
+
+    #[test]
+    fn an_old_shader_feature_over_a_newer_one_is_flagged() {
+        let w = world();
+        install(&w, "Core", &[("Data/Shaders/Features/GrassLighting.ini", b"[Info]\nVersion = 2-0-3\n")]);
+        install(&w, "Addon", &[("Data/Shaders/Features/GrassLighting.ini", b"[Info]\nVersion = 2-0-0\n")]);
+        let c = problems(&w, "stale-shader-feature");
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert!(c[0].message.contains("2.0.0") && c[0].message.contains("2.0.3"), "{}", c[0].message);
+        assert!(c[0].fix.as_deref().is_some_and(|f| f.contains("\"Addon\"")), "{:?}", c[0].fix);
+        // The newer one on top is fine.
+        install(&w, "Newer", &[("Data/Shaders/Features/GrassLighting.ini", b"[Info]\nVersion = 2-1-0\n")]);
+        assert!(problems(&w, "stale-shader-feature").is_empty());
     }
 
     #[test]
