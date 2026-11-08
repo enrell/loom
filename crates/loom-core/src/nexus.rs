@@ -162,6 +162,9 @@ pub struct DependencyWarning {
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// The author marks it optional ("optional, for the light version").
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
     /// One sentence. Names the Nexus mod, not a plugin file.
     pub message: String,
 }
@@ -1123,6 +1126,7 @@ impl Loom {
                                 &prepared.page.dlc_requirements,
                                 &nexus_installs(&game, &domain),
                                 prepared.page.requirements_unreadable,
+                                is_vr(&game),
                             );
                             out.push(BatchItem {
                                 mod_id: request.mod_id,
@@ -1533,6 +1537,42 @@ fn batch_skipped(mod_id: u64, error: String) -> BatchItem {
     BatchItem { mod_id, status: "skipped", installed: None, file: None, dependencies: Vec::new(), error: Some(error) }
 }
 
+/// The mod a Nexus file installs as. Main files (and old builds of them)
+/// take the mod's name, so installing another replaces it. Optional,
+/// miscellaneous and update files are add-ons next to it (PDBs, patches,
+/// extra presets): each gets its own mod and does not wipe the main file
+/// out. On Nexus most updates are patches meant to go over the main file
+/// (SkyHUD's); one that is a full copy only wins the files it shares with it.
+/// A mod with several main files (Icy Mesh Remaster's meshes and plugin)
+/// keeps each: `other_main` says the mod's name already holds another one.
+fn install_name(mod_name: Option<&str>, file: &ModFile, other_main: bool) -> Option<String> {
+    let base = mod_name.filter(|n| crate::paths::is_safe_name(n))?;
+    let add_on = other_main || matches!(file.category.as_str(), "OPTIONAL" | "MISCELLANEOUS" | "UPDATE");
+    let file_name = file.name.trim();
+    if add_on && !file_name.is_empty() && !file_name.eq_ignore_ascii_case(base) {
+        // "Icy Mesh Remaster - Meshes" already says whose it is.
+        let name = if file_name.to_lowercase().starts_with(&base.to_lowercase()) {
+            file_name.to_owned()
+        } else {
+            format!("{base} - {file_name}")
+        };
+        if crate::paths::is_safe_name(&name) {
+            return Some(name);
+        }
+    }
+    Some(base.to_owned())
+}
+
+/// Whether the mod installed under `mod_name` came from another file of
+/// mod `mod_id` than `file` (by its Nexus file name), so `file` must not replace it.
+fn holds_other_main(game: &Game, mod_name: Option<&str>, mod_id: u64, file: &ModFile) -> bool {
+    let Some(nexus) = mod_name.and_then(|n| game.mod_meta(n).ok()).and_then(|m| m.nexus) else {
+        return false;
+    };
+    nexus.mod_id == mod_id
+        && nexus.file_name.as_deref().is_some_and(|f| !f.trim().eq_ignore_ascii_case(file.name.trim()))
+}
+
 fn install_fetched(
     game: &Game,
     domain: &str,
@@ -1542,11 +1582,20 @@ fn install_fetched(
     let mod_info = prepared.downloaded.mod_info.as_ref();
     let file = &prepared.file;
     let opts = InstallOptions {
-        name: mod_info.map(|m| m.name.clone()).filter(|n| crate::paths::is_safe_name(n)),
+        name: install_name(
+            mod_info.map(|m| m.name.as_str()),
+            file,
+            holds_other_main(game, mod_info.map(|m| m.name.as_str()), request.mod_id, file),
+        ),
         replace: true,
         meta: ModMeta {
             version: file.version.clone().or_else(|| mod_info.and_then(|m| m.version.clone())),
-            nexus: Some(NexusRef { game: domain.to_owned(), mod_id: request.mod_id, file_id: Some(file.file_id) }),
+            nexus: Some(NexusRef {
+                game: domain.to_owned(),
+                mod_id: request.mod_id,
+                file_id: Some(file.file_id),
+                file_name: Some(file.name.clone()).filter(|n| !n.trim().is_empty()),
+            }),
             ..ModMeta::default()
         },
         choices: request.choices.clone(),
@@ -1574,11 +1623,20 @@ fn save_download(
     let (archive, cached) = acquire_archive(game, mod_id, page, file, uri, progress)?;
     let installed = if opts.install {
         let install = InstallOptions {
-            name: mod_info.map(|m| m.name.clone()).filter(|n| crate::paths::is_safe_name(n)),
+            name: install_name(
+                mod_info.map(|m| m.name.as_str()),
+                file,
+                holds_other_main(game, mod_info.map(|m| m.name.as_str()), mod_id, file),
+            ),
             replace: true,
             meta: ModMeta {
                 version: file.version.clone().or_else(|| mod_info.and_then(|m| m.version.clone())),
-                nexus: Some(NexusRef { game: domain.to_owned(), mod_id, file_id: Some(file.file_id) }),
+                nexus: Some(NexusRef {
+                    game: domain.to_owned(),
+                    mod_id,
+                    file_id: Some(file.file_id),
+                    file_name: Some(file.name.clone()).filter(|n| !n.trim().is_empty()),
+                }),
                 ..ModMeta::default()
             },
             choices: opts.choices.clone(),
@@ -1605,8 +1663,14 @@ fn save_download(
             &page.dlc_requirements,
             &nexus_installs(game, domain),
             page.requirements_unreadable,
+            is_vr(game),
         ),
     })
+}
+
+/// The game is a VR edition (`skyrimvr`, `fallout4vr`).
+fn is_vr(game: &Game) -> bool {
+    game.id().ends_with("vr")
 }
 
 /// A download kept aside from its install, so a batch can install in order.
@@ -1666,13 +1730,38 @@ fn nexus_installs(game: &Game, domain: &str) -> HashMap<u64, (bool, String)> {
     out
 }
 
+/// `word` in `text` (lowercase) with no letter or digit glued to either side.
+fn has_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(i, _)| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + word.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
+}
+
+/// A requirement for the VR edition only (SKSEVR, VR Address Library, "for VR
+/// users"), or one that says it is not needed for VR, seen from a game that is
+/// (`vr`) or isn't the VR edition. Authors list both editions' needs on one page.
+fn for_other_edition(r: &ModRequirement, vr: bool) -> bool {
+    let name = r.name.to_lowercase();
+    let notes = r.notes.as_deref().unwrap_or("").to_lowercase();
+    let vr_only = has_word(&name, "vr")
+        || name.contains("sksevr")
+        || ["for vr", "vr only", "vr version", "skyrim vr", "vr users"].iter().any(|p| notes.contains(p))
+            && !["se", "ae", "special edition", "anniversary"].iter().any(|w| has_word(&notes, w));
+    let not_vr = ["not for vr", "not needed for vr", "not vr"].iter().any(|p| notes.contains(p));
+    if vr { not_vr } else { vr_only && !not_vr }
+}
+
 /// Requirements that still need a person: not installed, disabled, hosted
-/// outside Nexus, or a DLC. An enabled Nexus mod is left out.
+/// outside Nexus, or a DLC. An enabled Nexus mod is left out, and so is one
+/// for the other edition of the game (VR or not, `vr`).
 fn dependency_warnings(
     requirements: &[ModRequirement],
     dlc: &[DlcRequirement],
     installed: &HashMap<u64, (bool, String)>,
     unreadable: bool,
+    vr: bool,
 ) -> Vec<DependencyWarning> {
     let mut out = Vec::new();
     if unreadable {
@@ -1683,10 +1772,12 @@ fn dependency_warnings(
             installed_as: None,
             url: None,
             notes: None,
+            optional: false,
             message: "could not read this mod's Nexus requirements".into(),
         });
     }
-    for r in requirements {
+    for r in requirements.iter().filter(|r| !for_other_edition(r, vr)) {
+        let optional = r.notes.as_deref().is_some_and(|n| has_word(&n.to_lowercase(), "optional"));
         let outside = r.external || r.mod_id.is_none();
         if outside {
             let mut message = format!("Nexus requires \"{}\" from outside Nexus", r.name);
@@ -1706,6 +1797,7 @@ fn dependency_warnings(
                 installed_as: None,
                 url: r.url.clone(),
                 notes: r.notes.clone(),
+                optional,
                 message,
             });
             continue;
@@ -1720,6 +1812,7 @@ fn dependency_warnings(
                 installed_as: Some(folder.clone()),
                 url: r.url.clone(),
                 notes: r.notes.clone(),
+                optional,
                 message: format!("Nexus requires \"{}\" (mod {id}), installed as \"{folder}\" but disabled", r.name),
             }),
             None => {
@@ -1742,6 +1835,7 @@ fn dependency_warnings(
                     installed_as: None,
                     url: r.url.clone(),
                     notes: r.notes.clone(),
+                    optional,
                     message,
                 });
             }
@@ -1761,6 +1855,7 @@ fn dependency_warnings(
             installed_as: None,
             url: None,
             notes: d.notes.clone(),
+            optional: false,
             message,
         });
     }
@@ -1854,37 +1949,74 @@ fn nexus_domain(game: &Game) -> Result<String> {
     })
 }
 
+/// Bytes asked for per request. ureq has no idle timeout, only a total one
+/// per body, so a big file is fetched in blocks that each get [`BLOCK_TIME`].
+const BLOCK: u64 = 32 << 20;
+/// How long one block may take. A block that runs out keeps what it got and
+/// the next request resumes there, so slow links still finish.
+const BLOCK_TIME: Duration = Duration::from_secs(120);
+/// Requests in a row that bring no bytes before the download gives up.
+const MAX_STALLS: u32 = 3;
+
 /// Streams `url` to `dest` (via a `.part` file, resuming a partial one with
-/// `Range`), reporting bytes done/total.
+/// `Range`), reporting bytes done/total. A connection that stops sending is
+/// dropped and resumed instead of hanging.
 pub fn download(url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<()> {
+    if let Some(p) = dest.parent() {
+        std::fs::create_dir_all(p).ctx(|| format!("creating {}", p.display()))?;
+    }
     let part = dest.with_extension("part");
-    match download_once(url, dest, progress, true)? {
-        Outcome::Done => Ok(()),
-        Outcome::RangeRefused => {
-            // The partial file is not useful (server replaced the file):
-            // start over.
-            std::fs::remove_file(&part).ok();
-            download_once(url, dest, progress, false).map(|_| ())
+    let mut stalls = 0;
+    let mut restarted = false;
+    loop {
+        let before = std::fs::metadata(&part).map_or(0, |m| m.len());
+        match download_block(url, dest, progress) {
+            Ok(Outcome::Done) => return Ok(()),
+            Ok(Outcome::More) => stalls = 0,
+            Ok(Outcome::RangeRefused) if !restarted => {
+                // The partial file is not useful (server replaced the file):
+                // start over.
+                std::fs::remove_file(&part).ok();
+                restarted = true;
+            }
+            Ok(Outcome::RangeRefused) => {
+                return Err(Error::Network(format!("download: the server refuses to resume {url}")));
+            }
+            Err(Error::Network(e)) if e.starts_with("download: HTTP") => return Err(Error::Network(e)),
+            Err(Error::Network(e)) => {
+                if std::fs::metadata(&part).map_or(0, |m| m.len()) > before {
+                    stalls = 0;
+                } else {
+                    stalls += 1;
+                    if stalls >= MAX_STALLS {
+                        return Err(Error::Network(format!("{e} (no data for {MAX_STALLS} tries in a row)")));
+                    }
+                }
+            }
+            Err(e) => return Err(e),
         }
     }
 }
 
 enum Outcome {
     Done,
+    /// A block arrived; the file is not complete yet.
+    More,
     RangeRefused,
 }
 
-fn download_once(url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>), resume: bool) -> Result<Outcome> {
-    if let Some(p) = dest.parent() {
-        std::fs::create_dir_all(p).ctx(|| format!("creating {}", p.display()))?;
-    }
+/// Fetches the next block of `url` after what `.part` already holds.
+fn download_block(url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Outcome> {
     let part = dest.with_extension("part");
-    let mut done = if resume { std::fs::metadata(&part).map_or(0, |m| m.len()) } else { 0 };
+    let mut done = std::fs::metadata(&part).map_or(0, |m| m.len());
     let clean_url = sanitize_uri(url);
-    let mut req = download_agent().get(&clean_url).header("user-agent", USER_AGENT);
-    if done > 0 {
-        req = req.header("range", format!("bytes={done}-"));
-    }
+    let req = download_agent()
+        .get(&clean_url)
+        .header("user-agent", USER_AGENT)
+        .header("range", format!("bytes={done}-{}", done + BLOCK - 1))
+        .config()
+        .timeout_recv_body(Some(BLOCK_TIME))
+        .build();
     let mut resp = req.call().map_err(|e| Error::Network(format!("download: {e}")))?;
     let status = resp.status().as_u16();
     if status == 416 {
@@ -1895,23 +2027,63 @@ fn download_once(url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u6
     }
     let append = status == 206;
     if !append {
-        done = 0;
+        // The server ignores `Range` and sends the whole file: no blocks, so
+        // no body budget either (it would cut a big file short every time).
+        drop(resp);
+        return download_whole(&clean_url, url, dest, progress);
     }
-    let total = if append {
-        resp.headers()
-            .get("content-range")
-            .and_then(|v| v.to_str().ok())
-            .and_then(content_range_total)
-            .or_else(|| resp.body().content_length().map(|len| len + done))
-    } else {
-        resp.body().content_length()
-    };
-    let mut out = if append {
-        std::fs::OpenOptions::new().append(true).create(true).open(&part)
-    } else {
-        std::fs::File::create(&part)
+    let total = resp
+        .headers()
+        .get("content-range")
+        .and_then(|v| v.to_str().ok())
+        .and_then(content_range_total)
+        .or_else(|| resp.body().content_length().map(|len| len + done));
+    let mut out = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&part)
+        .ctx(|| format!("creating {}", part.display()))?;
+    let mut reader = resp.body_mut().as_reader();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| Error::Network(format!("download: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).ctx(|| format!("writing {}", part.display()))?;
+        done += n as u64;
+        progress(done, total);
     }
-    .ctx(|| format!("creating {}", part.display()))?;
+    drop(out);
+    match total {
+        Some(total) if done < total => Ok(Outcome::More),
+        _ => {
+            std::fs::rename(&part, dest).ctx(|| format!("saving {}", dest.display()))?;
+            Ok(Outcome::Done)
+        }
+    }
+}
+
+/// One plain `GET` for a server that does not do `Range`.
+fn download_whole(
+    clean_url: &str,
+    url: &str,
+    dest: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<Outcome> {
+    let part = dest.with_extension("part");
+    let mut done = 0;
+    let mut resp = download_agent()
+        .get(clean_url)
+        .header("user-agent", USER_AGENT)
+        .call()
+        .map_err(|e| Error::Network(format!("download: {e}")))?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(Error::Network(format!("download: HTTP {status} from {url}")));
+    }
+    let total = resp.body().content_length();
+    let mut out = std::fs::File::create(&part).ctx(|| format!("creating {}", part.display()))?;
     let mut reader = resp.body_mut().as_reader();
     let mut buf = vec![0u8; 256 * 1024];
     loop {
@@ -2095,6 +2267,47 @@ mod tests {
     }
 
     #[test]
+    fn optional_files_and_updates_install_next_to_the_main_one() {
+        let main = named(1, "MAIN", 10, "CrashLogger", "");
+        let pdbs = named(2, "OPTIONAL", 11, "Skyrim PDBs", "");
+        let update = named(3, "UPDATE", 12, "CrashLogger", "");
+        let mod_name = Some("Crash Logger SSE AE VR");
+        assert_eq!(install_name(mod_name, &main, false).as_deref(), Some("Crash Logger SSE AE VR"));
+        assert_eq!(install_name(mod_name, &update, false).as_deref(), Some("Crash Logger SSE AE VR - CrashLogger"));
+        assert_eq!(install_name(mod_name, &pdbs, false).as_deref(), Some("Crash Logger SSE AE VR - Skyrim PDBs"));
+        assert_eq!(install_name(None, &pdbs, false), None);
+    }
+
+    #[test]
+    fn a_second_main_file_does_not_replace_the_first() {
+        let w = crate::testutil::world();
+        let src = w.folder("imr", &[("meshes/ice.nif", b"n")]);
+        let meshes = named(1, "MAIN", 10, "Icy Mesh Remaster - Meshes", "");
+        let fixes = named(2, "MAIN", 11, "Icy Mesh Remaster - IcyFixes", "");
+        let base = Some("Icy Mesh Remaster");
+        let opts = InstallOptions {
+            name: base.map(str::to_owned),
+            meta: ModMeta {
+                nexus: Some(NexusRef {
+                    game: "skyrimspecialedition".into(),
+                    mod_id: 73381,
+                    file_id: Some(1),
+                    file_name: Some(meshes.name.clone()),
+                }),
+                ..ModMeta::default()
+            },
+            ..InstallOptions::default()
+        };
+        w.game.install_mod(&src, &opts).unwrap();
+        // Another main file of the same mod gets its own name...
+        assert!(holds_other_main(&w.game, base, 73381, &fixes));
+        assert_eq!(install_name(base, &fixes, true).as_deref(), Some("Icy Mesh Remaster - IcyFixes"));
+        // ...a new build of the same file replaces it, as does another mod's file.
+        assert!(!holds_other_main(&w.game, base, 73381, &meshes));
+        assert!(!holds_other_main(&w.game, base, 1, &fixes));
+    }
+
+    #[test]
     fn a_silent_current_file_is_not_replaced_by_an_old_one() {
         let files = vec![
             named(1, "MAIN", 300, "Mod", "Textures and meshes"),
@@ -2221,6 +2434,7 @@ mod tests {
             &[DlcRequirement { id: "1".into(), name: "Dawnguard".into(), notes: None }],
             &installed,
             false,
+            false,
         );
         let messages: Vec<&str> = warnings.iter().map(|w| w.message.as_str()).collect();
         assert!(!messages.iter().any(|m| m.contains("SkyUI")), "an enabled mod is not a warning");
@@ -2234,8 +2448,29 @@ mod tests {
     }
 
     #[test]
+    fn requirements_of_the_other_edition_are_left_out() {
+        let noted =
+            |id, name: &str, notes: &str| ModRequirement { notes: Some(notes.into()), ..req(Some(id), name, false) };
+        let reqs = [
+            req(Some(30457), "Skyrim Script Extender for VR (SKSEVR)", false),
+            req(Some(58101), "VR Address Library for SKSEVR", false),
+            noted(30379, "Skyrim Script Extender (SKSE64)", "For SE and AE"),
+            noted(1, "Some Library", "For VR version users."),
+            noted(2, "Shared Library", "Needed for SE, AE and VR"),
+            noted(100_570, "Dynamic Block Hit", "optional, block hit animations won't work without it"),
+        ];
+        let flat = dependency_warnings(&reqs, &[], &HashMap::new(), false, false);
+        let ids: Vec<u64> = flat.iter().filter_map(|w| w.mod_id).collect();
+        assert_eq!(ids, vec![30379, 2, 100_570]);
+        assert!(flat.iter().find(|w| w.mod_id == Some(100_570)).unwrap().optional);
+        assert!(!flat.iter().find(|w| w.mod_id == Some(30379)).unwrap().optional);
+        // A VR game keeps them all.
+        assert_eq!(dependency_warnings(&reqs, &[], &HashMap::new(), false, true).len(), 6);
+    }
+
+    #[test]
     fn an_unreadable_requirement_list_is_itself_a_warning() {
-        let warnings = dependency_warnings(&[], &[], &HashMap::new(), true);
+        let warnings = dependency_warnings(&[], &[], &HashMap::new(), true, false);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].message.contains("could not read"));
     }
@@ -2329,6 +2564,51 @@ mod tests {
         assert_eq!(wins.load(Ordering::SeqCst), 2);
         locked(&kept).clear();
         assert!(hold_bytes(&dir, 40, 100).is_ok());
+    }
+
+    #[test]
+    fn a_dropped_download_resumes_where_it_stopped() {
+        use std::io::{BufRead, BufReader};
+        let body: Vec<u8> = (0..200u8).collect();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file.7z", listener.local_addr().unwrap());
+        let file = body.clone();
+        let server = std::thread::spawn(move || {
+            let mut ranges = Vec::new();
+            for (n, conn) in listener.incoming().take(2).enumerate() {
+                let mut conn = conn.unwrap();
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut from = 0usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(r) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                        from = r.split('-').next().unwrap().trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                ranges.push(from);
+                let rest = &file[from..];
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {from}-{}/{}\r\n\r\n",
+                    rest.len(),
+                    file.len() - 1,
+                    file.len()
+                );
+                conn.write_all(head.as_bytes()).unwrap();
+                // The first connection dies halfway through.
+                let send = if n == 0 { &rest[..rest.len() / 2] } else { rest };
+                conn.write_all(send).unwrap();
+            }
+            ranges
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("file.7z");
+        download(&url, &dest, &mut |_, _| {}).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(server.join().unwrap(), vec![0, 100]);
     }
 
     #[test]

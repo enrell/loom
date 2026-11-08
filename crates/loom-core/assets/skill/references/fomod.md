@@ -9,7 +9,9 @@ them itself:
 2. otherwise the installer's own recommendations are evaluated against the
    game's version, the files already installed and earlier answers (for a
    script extender mod: the build for your game version);
-3. otherwise the option whose text matches the game's version, store or name;
+3. otherwise the option whose text matches the game's version, store or name,
+   or the installed body (an option named "CBBE Body" when CBBE or 3BA is
+   installed, "UNP" when BHUNP is);
 4. otherwise the first option, and the group is reported as **guessed**.
 
 Every install result has a `fomod` section: `chosen` (`Group: Option (why)`),

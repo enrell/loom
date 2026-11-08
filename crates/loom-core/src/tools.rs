@@ -6,12 +6,13 @@
 //! be reordered, disabled or deleted. `{game}` in a tool's arguments is the
 //! game folder *as the tool sees it* (the mount point, or the hooked folder).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use loom_plugin::{ToolOutput, ToolSpec};
 use serde::Serialize;
 
-use crate::error::{Error, Result};
+use crate::error::{Context, Error, Result};
 use crate::launch::{Mode, Target};
 use crate::library::Game;
 use crate::mods::{ModMeta, now};
@@ -25,6 +26,8 @@ pub struct ToolInfo {
     /// Where the executable was found, if it was.
     pub found: Option<PathBuf>,
     pub output: ToolOutput,
+    /// Also offered next to the game's executables.
+    pub launcher: bool,
     pub agent_notes: String,
     /// The plugin that declares it.
     pub plugin: String,
@@ -41,7 +44,48 @@ pub struct ToolReport {
 impl Game {
     /// Tools for this game: its own plugin's plus any `tools` plugin's.
     pub fn tools(&self) -> Result<Vec<ToolInfo>> {
-        let mut out = Vec::new();
+        let specs = self.plugin_tools()?;
+        // One walk of each folder answers every tool, instead of one walk per tool.
+        let mut index = ExeIndex::new(specs.iter().flat_map(|(_, t)| &t.exe));
+        Ok(specs
+            .into_iter()
+            .map(|(plugin, t)| ToolInfo {
+                found: self.tool_roots(&t).iter().find_map(|r| index.find(r, &t.exe)),
+                id: t.id,
+                name: t.name,
+                description: t.description,
+                homepage: t.homepage,
+                output: t.output,
+                launcher: t.launcher,
+                agent_notes: t.agent_notes,
+                plugin,
+            })
+            .collect())
+    }
+
+    /// Expands a user folder (`%MYGAMES%`, `%LOCALAPPDATA%`, …) inside a tool
+    /// argument (`-I:%MYGAMES%/Skyrim Special Edition/Skyrim.ini`). The
+    /// folder after it follows the installed store, as `Plugins.txt` does.
+    fn expand_user_paths(&self, arg: &str) -> String {
+        const VARS: [&str; 5] = ["%LOCALAPPDATA%", "%APPDATA%", "%USERPROFILE%", "%DOCUMENTS%", "%MYGAMES%"];
+        let Some(at) = VARS.iter().filter_map(|v| arg.find(v)).min() else {
+            return arg.to_owned();
+        };
+        let template = crate::loadorder::apply_store_folder(self.id(), &arg[at..], self.runtime().store);
+        match crate::paths::expand(&template, Some(self.root())) {
+            Ok(path) => format!("{}{}", &arg[..at], path.display()),
+            Err(_) => arg.to_owned(),
+        }
+    }
+
+    /// The tool declarations that apply to this game.
+    pub(crate) fn tool_specs(&self) -> Result<Vec<ToolSpec>> {
+        Ok(self.plugin_tools()?.into_iter().map(|(_, t)| t).collect())
+    }
+
+    /// Each tool that applies to this game, with the id of its plugin.
+    fn plugin_tools(&self) -> Result<Vec<(String, ToolSpec)>> {
+        let mut specs = Vec::new();
         for p in self.loom.plugins.list()? {
             let own = p.lock.id == self.plugin.lock.id;
             for t in &p.manifest.tools {
@@ -51,23 +95,14 @@ impl Game {
                     t.games.iter().any(|g| g == self.id())
                 };
                 if applies {
-                    out.push(ToolInfo {
-                        id: t.id.clone(),
-                        name: t.name.clone(),
-                        description: t.description.clone(),
-                        homepage: t.homepage.clone(),
-                        found: self.find_tool_exe(t),
-                        output: t.output,
-                        agent_notes: t.agent_notes.clone(),
-                        plugin: p.lock.id.clone(),
-                    });
+                    specs.push((p.lock.id.clone(), t.clone()));
                 }
             }
         }
-        Ok(out)
+        Ok(specs)
     }
 
-    fn tool_spec(&self, id: &str) -> Result<ToolSpec> {
+    pub(crate) fn tool_spec(&self, id: &str) -> Result<ToolSpec> {
         for p in self.loom.plugins.list()? {
             if let Some(t) = p.manifest.tools.iter().find(|t| t.id == id) {
                 return Ok(t.clone());
@@ -76,16 +111,29 @@ impl Game {
         Err(Error::invalid(format!("no installed plugin declares a tool {id:?}")))
     }
 
-    /// Looks for the tool in the configured tool folders, the plugin's search
-    /// folders, the game folder and the enabled mods.
+    /// Looks for the tool in the configured tool folders, the folders where
+    /// Loom installs programs ([`crate::library::Loom::programs_dir`]), the plugin's search folders, the game folder and the
+    /// enabled mods.
     pub fn find_tool_exe(&self, t: &ToolSpec) -> Option<PathBuf> {
+        let mut index = ExeIndex::new(&t.exe);
+        self.tool_roots(t).iter().find_map(|r| index.find(r, &t.exe))
+    }
+
+    /// The folders searched for a tool, in order.
+    fn tool_roots(&self, t: &ToolSpec) -> Vec<PathBuf> {
         let mut roots: Vec<PathBuf> = self.loom.config.tool_paths.clone();
+        // Where `outside_game` tools are installed.
+        for own in [self.loom.programs_dir(), self.loom.home().join("tools")] {
+            if !roots.contains(&own) {
+                roots.push(own);
+            }
+        }
         roots.extend(t.search.iter().filter_map(|s| crate::paths::expand(s, Some(self.root())).ok()));
         roots.push(self.root().to_path_buf());
         if let Ok(p) = self.profile() {
             roots.extend(p.enabled().map(|m| self.mods_dir().join(m)));
         }
-        roots.iter().find_map(|r| search(r, &t.exe, 3))
+        roots
     }
 
     /// Runs a tool in the virtual view and waits for it.
@@ -106,12 +154,98 @@ impl Game {
                 (Target { upper: self.mods_dir().join(&name), exclude: Some(name.clone()) }, Some(name))
             }
         };
-        let mut args = t.args.clone();
+        let mode = if t.needs_mount {
+            if !crate::launch::mount_available() {
+                return Err(Error::invalid(format!(
+                    "{} only sees your mods in a mounted view, which needs WinFsp (winget install WinFsp.WinFsp)",
+                    t.name
+                )));
+            }
+            Mode::Mount
+        } else {
+            self.launch_mode(mode)
+        };
+        // `{data}`: a folder of the tool's own under the library, for tools
+        // that keep settings (so a launch from Loom leaves their normal ones alone).
+        let data = self.library_dir().join("tool-data").join(&t.id);
+        let uses_data = !t.seed.is_empty() || t.args.iter().any(|a| a.contains("{data}"));
+        if uses_data {
+            std::fs::create_dir_all(&data).ctx(|| format!("creating {}", data.display()))?;
+        }
+        let view = if mode == Mode::Mount { self.mountpoint() } else { self.root().to_path_buf() };
+        for seed in &t.seed {
+            let file = data.join(&seed.file);
+            if !file.exists() {
+                std::fs::write(&file, seed.content.replace("{game}", &view.display().to_string()))
+                    .ctx(|| format!("writing {}", file.display()))?;
+            }
+        }
+        for patch in &t.patch {
+            let Some(file) = exe.parent().map(|d| d.join(&patch.file)) else { continue };
+            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            if text.contains(&patch.find) {
+                let with = patch.replace.replace("{game}", &view.display().to_string());
+                std::fs::write(&file, text.replacen(&patch.find, &with, 1))
+                    .ctx(|| format!("writing {}", file.display()))?;
+            }
+        }
+        let mut args: Vec<String> =
+            t.args.iter().map(|a| self.expand_user_paths(&a.replace("{data}", &data.display().to_string()))).collect();
         args.extend(extra_args.iter().cloned());
+        // Tools that sort or read plugins (LOOT, xEdit, DynDOLOD) take the
+        // order from the game's Plugins.txt: put the profile's there.
+        if self.has_load_order() {
+            self.deploy_load_order()?;
+        }
         let cwd = exe.parent().map(Path::to_path_buf);
-        let run =
-            self.run_in_view(&exe.display().to_string(), &args, cwd.as_deref(), &target, self.launch_mode(mode), None)?;
+        let run = self.run_in_view(&exe.display().to_string(), &args, cwd.as_deref(), &target, mode, None)?;
+        if let (Some(dir), Some(name), Some(parent)) = (&t.output_dir, &output_mod, exe.parent()) {
+            self.collect_output(&crate::paths::join_rel(parent, dir), &self.mods_dir().join(name))?;
+        }
         Ok(ToolReport { tool: t.id, run, output_mod })
+    }
+
+    /// Moves what a tool left in its own output folder into `mod_dir`'s data
+    /// folder, replacing the mod's previous content. A folder holding only zips
+    /// (DynDOLOD's "Zip and Exit") is unpacked instead. Nothing there: the mod
+    /// is left as it was.
+    fn collect_output(&self, out: &Path, mod_dir: &Path) -> Result<usize> {
+        let files = crate::fsx::walk_files(out).unwrap_or_default();
+        if files.is_empty() {
+            return Ok(0);
+        }
+        let data = crate::paths::join_rel(mod_dir, self.spec().mods.data_dir.trim_matches('/'));
+        if mod_dir.is_dir() {
+            for entry in std::fs::read_dir(mod_dir).ctx(|| format!("reading {}", mod_dir.display()))?.flatten() {
+                let p = entry.path();
+                let gone = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+                gone.ctx(|| format!("clearing {}", p.display()))?;
+            }
+        }
+        let zips_only = files.iter().all(|f| f.to_ascii_lowercase().ends_with(".zip"));
+        for f in &files {
+            let from = crate::paths::join_rel(out, f);
+            if zips_only {
+                crate::archive::extract(&from, &data)?;
+                std::fs::remove_file(&from).ctx(|| format!("removing {}", from.display()))?;
+                continue;
+            }
+            let to = crate::paths::join_rel(&data, f);
+            if let Some(p) = to.parent() {
+                std::fs::create_dir_all(p).ctx(|| format!("creating {}", p.display()))?;
+            }
+            if std::fs::rename(&from, &to).is_err() {
+                std::fs::copy(&from, &to).ctx(|| format!("copying {f}"))?;
+                std::fs::remove_file(&from).ctx(|| format!("removing {}", from.display()))?;
+            }
+        }
+        // Leave the tool an empty output folder, as it expects on its next run.
+        for entry in std::fs::read_dir(out).ctx(|| format!("reading {}", out.display()))?.flatten() {
+            if entry.path().is_dir() {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+        Ok(files.len())
     }
 
     /// Creates the generated mod (at the top of the profile, enabled) if needed.
@@ -168,23 +302,65 @@ pub fn generated_name(tool: &str) -> String {
     format!("Generated - {}", clean.trim())
 }
 
-fn search(dir: &Path, names: &[String], depth: usize) -> Option<PathBuf> {
-    let rd = std::fs::read_dir(dir).ok()?;
+/// How deep below a search folder a tool's executable may be.
+const SEARCH_DEPTH: usize = 3;
+
+/// The tool executables found below each search folder, walked once per
+/// folder however many tools are looked up in it.
+struct ExeIndex {
+    /// The executable names looked for, lowercased.
+    wanted: Vec<String>,
+    /// Per folder: each wanted name (lowercased) and where it was first met.
+    /// Lower walk positions are found first.
+    roots: HashMap<PathBuf, HashMap<String, (usize, PathBuf)>>,
+}
+
+impl ExeIndex {
+    fn new<'a>(names: impl IntoIterator<Item = &'a String>) -> Self {
+        Self { wanted: names.into_iter().map(|n| n.to_lowercase()).collect(), roots: HashMap::new() }
+    }
+
+    /// The first of `names` met below `root`: a folder's files before its
+    /// subfolders, subfolders in listing order.
+    fn find(&mut self, root: &Path, names: &[String]) -> Option<PathBuf> {
+        let wanted = &self.wanted;
+        let found = self.roots.entry(root.to_path_buf()).or_insert_with(|| {
+            let mut found = HashMap::new();
+            walk(root, SEARCH_DEPTH, wanted, &mut 0, &mut found);
+            found
+        });
+        names.iter().filter_map(|n| found.get(&n.to_lowercase())).min_by_key(|(pos, _)| *pos).map(|(_, p)| p.clone())
+    }
+}
+
+fn walk(dir: &Path, depth: usize, wanted: &[String], pos: &mut usize, found: &mut HashMap<String, (usize, PathBuf)>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut subdirs = Vec::new();
     for e in rd.flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        let p = e.path();
-        if p.is_file() && names.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
-            return Some(p);
-        }
-        if p.is_dir() {
-            subdirs.push(p);
+        // The listing carries the entry's type: no extra `stat` per entry.
+        let Ok(ft) = e.file_type() else { continue };
+        // Symlinks and junctions are followed, the way the game sees them.
+        let (is_dir, is_file) = if ft.is_symlink() {
+            let p = e.path();
+            (p.is_dir(), p.is_file())
+        } else {
+            (ft.is_dir(), ft.is_file())
+        };
+        if is_dir {
+            subdirs.push(e.path());
+        } else if is_file {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if wanted.contains(&name) {
+                *pos += 1;
+                found.entry(name).or_insert_with(|| (*pos, e.path()));
+            }
         }
     }
-    if depth == 0 {
-        return None;
+    if depth > 0 {
+        for d in subdirs {
+            walk(&d, depth - 1, wanted, pos, found);
+        }
     }
-    subdirs.into_iter().find_map(|d| search(&d, names, depth - 1))
 }
 
 #[cfg(test)]
@@ -195,5 +371,56 @@ mod tests {
     fn names() {
         assert_eq!(generated_name("xTranslator"), "Generated - xTranslator");
         assert_eq!(generated_name("SSE: AT"), "Generated - SSE_ AT");
+    }
+
+    #[test]
+    fn a_tools_own_output_folder_becomes_the_generated_mod() {
+        let w = crate::testutil::world();
+        let out = w.root.join("DynDOLOD_Output");
+        let mod_dir = w.game.mods_dir().join("Generated - DynDOLOD");
+        std::fs::create_dir_all(mod_dir.join("Data")).unwrap();
+        std::fs::write(mod_dir.join("Data/stale.esp"), b"old run").unwrap();
+        std::fs::create_dir_all(out.join("meshes")).unwrap();
+        std::fs::write(out.join("DynDOLOD.esp"), b"esp").unwrap();
+        std::fs::write(out.join("meshes/a.nif"), b"nif").unwrap();
+
+        assert_eq!(w.game.collect_output(&out, &mod_dir).unwrap(), 2);
+        assert_eq!(std::fs::read(mod_dir.join("Data/DynDOLOD.esp")).unwrap(), b"esp");
+        assert!(mod_dir.join("Data/meshes/a.nif").is_file());
+        assert!(!mod_dir.join("Data/stale.esp").exists(), "the previous run is replaced");
+        assert!(out.is_dir() && crate::fsx::walk_files(&out).unwrap().is_empty());
+        // An empty output folder (the tool was closed early) keeps the mod.
+        assert_eq!(w.game.collect_output(&out, &mod_dir).unwrap(), 0);
+        assert!(mod_dir.join("Data/DynDOLOD.esp").is_file());
+    }
+
+    #[test]
+    fn a_zipped_output_is_unpacked() {
+        let w = crate::testutil::world();
+        let out = w.root.join("TexGen_Output");
+        std::fs::create_dir_all(&out).unwrap();
+        let zip = out.join("TexGen_Output.zip");
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+            z.start_file("textures/lod/a.dds", zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut z, b"dds").unwrap();
+            z.finish().unwrap();
+        }
+        let mod_dir = w.game.mods_dir().join("Generated - TexGen");
+        assert_eq!(w.game.collect_output(&out, &mod_dir).unwrap(), 1);
+        assert_eq!(std::fs::read(mod_dir.join("Data/textures/lod/a.dds")).unwrap(), b"dds");
+        assert!(!zip.exists());
+    }
+
+    #[test]
+    fn user_folders_in_arguments_are_expanded() {
+        let w = crate::testutil::world();
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(
+            w.game.expand_user_paths("-I:%USERPROFILE%/Test Game/Skyrim.ini"),
+            format!("-I:{}", crate::paths::join_rel(&home, "Test Game/Skyrim.ini").display())
+        );
+        assert_eq!(w.game.expand_user_paths("-sse"), "-sse");
+        assert_eq!(w.game.expand_user_paths("-D:{game}/Data"), "-D:{game}/Data");
     }
 }

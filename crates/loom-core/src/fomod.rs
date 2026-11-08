@@ -400,6 +400,40 @@ pub struct Env<'a> {
     pub has_file: Box<dyn Fn(&str) -> bool + 'a>,
 }
 
+/// Body frameworks an installer may ask about, the words its options use for
+/// each, and files (relative to the data folder) that show it is installed.
+const BODIES: &[(&str, &[&str], &[&str])] = &[
+    ("CBBE 3BA", &["3ba", "3bbb", "cbbe"], &["3BBB.esp", "CalienteTools/BodySlide/SliderGroups/CBBE 3BA.xml"]),
+    (
+        "CBBE",
+        &["cbbe"],
+        &[
+            "CBBE.esp",
+            "CalienteTools/BodySlide/SliderGroups/CBBE.xml",
+            "CalienteTools/BodySlide/SliderGroups/CBBE Creation Club.xml",
+        ],
+    ),
+    ("BHUNP", &["bhunp", "unp"], &["BHUNP3BBB.esp", "BHUNP3BBBAdvanced.esp"]),
+    ("UUNP", &["uunp", "unp"], &["CalienteTools/BodySlide/SliderGroups/UUNP.xml"]),
+];
+
+impl Env<'_> {
+    /// The installed body frameworks: (name, the words that mean it).
+    fn bodies(&self) -> Vec<(&'static str, &'static [&'static str])> {
+        BODIES
+            .iter()
+            .filter(|(_, _, files)| files.iter().any(|f| (self.has_file)(f)))
+            .map(|(name, words, _)| (*name, *words))
+            .collect()
+    }
+}
+
+/// The installed body an option is named after ("CBBE Body", "UNP version"), if any.
+fn body_match(option: &str, bodies: &[(&'static str, &'static [&'static str])]) -> Option<&'static str> {
+    let words: Vec<String> = option.to_lowercase().split(|c: char| !c.is_alphanumeric()).map(str::to_owned).collect();
+    bodies.iter().find(|(_, names)| names.iter().any(|n| words.iter().any(|w| w == n))).map(|(name, _)| *name)
+}
+
 /// `1.7` → `1.7.0.0`; `1.6.1170` → `1.6.1170.0`.
 fn loose_version(s: &str) -> Option<Version> {
     let mut it = s.trim().split('.').map(|p| p.trim().parse::<u32>().ok());
@@ -547,9 +581,17 @@ impl Fomod {
         })
     }
 
-    /// Turns each choice (`Option` or `Group > Option`) into the option it
-    /// names, or says why it can't.
-    fn resolve_choices(&self, choices: &[String]) -> Result<Vec<(String, Coords)>> {
+    /// `Group > Option` of an option, for messages.
+    fn label(&self, (si, gi, oi): Coords) -> String {
+        let g = &self.steps[si].groups[gi];
+        format!("{} > {}", g.name, g.options[oi].name)
+    }
+
+    /// Turns each choice (`Option` or `Group > Option`) into the options it
+    /// may name, or says why it names none. Several candidates are fine as
+    /// long as only one of them ends up in a step the installer shows (the
+    /// same group repeated in a 16:9 and a 21:9 step); `resolve` checks that.
+    fn resolve_choices(&self, choices: &[String]) -> Result<Vec<(String, Vec<Coords>)>> {
         let mut out = Vec::new();
         for choice in choices {
             let (group, name) = match choice.split_once(" > ") {
@@ -557,36 +599,38 @@ impl Fomod {
                 None => (None, choice.trim()),
             };
             let in_group = |g: &Group| group.is_none_or(|want| g.name.eq_ignore_ascii_case(want));
-            let exact: Vec<_> = self
+            let exact: Vec<Coords> = self
                 .all_options()
                 .filter(|(_, g, o)| in_group(g) && o.name.trim().eq_ignore_ascii_case(name))
+                .map(|(c, _, _)| c)
                 .collect();
             let found = if exact.is_empty() {
                 let lower = name.to_lowercase();
-                self.all_options().filter(|(_, g, o)| in_group(g) && o.name.to_lowercase().contains(&lower)).collect()
+                self.all_options()
+                    .filter(|(_, g, o)| in_group(g) && o.name.to_lowercase().contains(&lower))
+                    .map(|(c, _, _)| c)
+                    .collect()
             } else {
                 exact
             };
-            match found.as_slice() {
-                [] => {
-                    let known: Vec<_> =
-                        self.all_options().take(12).map(|(_, g, o)| format!("{} > {}", g.name, o.name)).collect();
-                    return Err(Error::invalid(format!(
-                        "the installer has no option {choice:?}; options are: {}",
-                        known.join("; ")
-                    )));
-                }
-                [(c, _, _)] => out.push((choice.clone(), *c)),
-                many => {
-                    let names: Vec<_> = many.iter().map(|(_, g, o)| format!("{} > {}", g.name, o.name)).collect();
-                    return Err(Error::invalid(format!(
-                        "{choice:?} matches several options ({}); write it as \"Group > Option\"",
-                        names.join("; ")
-                    )));
-                }
+            if found.is_empty() {
+                let known: Vec<_> = self.all_options().take(12).map(|(c, _, _)| self.label(c)).collect();
+                return Err(Error::invalid(format!(
+                    "the installer has no option {choice:?}; options are: {}",
+                    known.join("; ")
+                )));
             }
+            out.push((choice.clone(), found));
         }
         Ok(out)
+    }
+
+    fn ambiguous_choice(&self, choice: &str, candidates: &[Coords]) -> Error {
+        let names: Vec<_> = candidates.iter().map(|c| self.label(*c)).collect();
+        Error::invalid(format!(
+            "{choice:?} matches several options ({}); write it as \"Group > Option\"",
+            names.join("; ")
+        ))
     }
 
     /// Runs the installer. `choices` name options (`Option` or
@@ -594,7 +638,9 @@ impl Fomod {
     /// enough); groups they don't mention are decided automatically.
     pub fn resolve(&self, env: &Env, choices: &[String]) -> Result<Outcome> {
         let wanted = self.resolve_choices(choices)?;
-        let mut used = vec![false; wanted.len()];
+        let bodies = env.bodies();
+        // The option each choice landed on, in a step the installer showed.
+        let mut applied: Vec<Option<Coords>> = vec![None; wanted.len()];
         let mut flags: BTreeMap<String, String> = BTreeMap::new();
         let mut steps = Vec::new();
         let mut picked: Vec<(Coords, bool)> = Vec::new(); // (option, selected)
@@ -623,18 +669,26 @@ impl Fomod {
                         fit(&format!("{} {} {}", o.name, o.description, sources.join(" ")), &env.runtime)
                     })
                     .collect();
-                let mine: Vec<usize> = wanted
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (_, c))| c.0 == si && c.1 == gi)
-                    .map(|(i, (_, c))| {
-                        used[i] = true;
-                        c.2
-                    })
-                    .collect();
+                let mut mine: Vec<usize> = Vec::new();
+                for (i, (choice, candidates)) in wanted.iter().enumerate() {
+                    let here: Vec<Coords> = candidates.iter().copied().filter(|c| c.0 == si && c.1 == gi).collect();
+                    match (here.as_slice(), applied[i]) {
+                        ([], _) => {}
+                        ([c], None) => {
+                            applied[i] = Some(*c);
+                            mine.push(c.2);
+                        }
+                        _ => {
+                            let mut shown: Vec<Coords> = applied[i].into_iter().collect();
+                            shown.extend(here);
+                            return Err(self.ambiguous_choice(choice, &shown));
+                        }
+                    }
+                }
                 let affinity: Vec<usize> =
                     group.options.iter().map(|o| name_affinity(&o.name, env.game_name)).collect();
-                let (selection, ambiguous) = select(group, &kinds, &fits, &affinity, &mine)?;
+                let body: Vec<Option<&str>> = group.options.iter().map(|o| body_match(&o.name, &bodies)).collect();
+                let (selection, ambiguous) = select(group, &kinds, &fits, &affinity, &body, &mine)?;
                 let mut options = Vec::new();
                 for (oi, opt) in group.options.iter().enumerate() {
                     let why = selection.iter().find(|(i, _)| *i == oi).map(|(_, w)| w.clone());
@@ -677,7 +731,8 @@ impl Fomod {
         let _ = picked;
         // Higher priority is applied later and so wins; equal priorities keep their order.
         copies.sort_by_key(|(p, _)| *p);
-        let unused_choices = wanted.iter().zip(&used).filter(|(_, u)| !**u).map(|((c, _), _)| c.clone()).collect();
+        let unused_choices =
+            wanted.iter().zip(&applied).filter(|(_, a)| a.is_none()).map(|((c, _), _)| c.clone()).collect();
         Ok(Outcome {
             name: self.name.clone(),
             steps,
@@ -723,6 +778,7 @@ fn select(
     kinds: &[OptionKind],
     fits: &[Fit],
     affinity: &[usize],
+    body: &[Option<&str>],
     wanted: &[usize],
 ) -> Result<(Vec<(usize, String)>, bool)> {
     let n = group.options.len();
@@ -769,13 +825,15 @@ fn select(
     };
     // The best of `pool` for this game, why, and whether others tied with it.
     let top = |pool: &[usize]| -> Option<(usize, String, bool)> {
-        let key = |i: usize| (fits[i].score, affinity[i]);
+        let key = |i: usize| (fits[i].score, body[i].is_some(), affinity[i]);
         let best = pool.iter().copied().max_by_key(|&i| (key(i), Reverse(i)))?;
         let tied = pool.iter().filter(|&&i| key(i) == key(best)).count() > 1;
         let why = if kinds[best] == OptionKind::Recommended {
             recommended_why(best)
         } else if fits[best].score > 0 {
             format!("fits the game: {}", fits[best].reason)
+        } else if let Some(b) = body[best].filter(|_| !tied) {
+            format!("matches the installed body ({b})")
         } else if affinity[best] > 0 && !tied {
             "named after the game".to_owned()
         } else if pool.len() == 1 {
@@ -1033,6 +1091,37 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_names_the_option_in_the_step_that_is_shown() {
+        // The same group in a 16:9 and a 21:9 step, only one of them shown.
+        let step = |ratio: &str| {
+            format!(
+                r#"<installStep name="Addons {ratio}"><visible><flagDependency flag="ratio" value="{ratio}"/></visible>
+<optionalFileGroups><group name="Patches" type="SelectAny"><plugins>
+<plugin name="Experience"><files><folder source="{ratio}/exp" destination="" /></files></plugin>
+<plugin name="Other"><files><folder source="{ratio}/other" destination="" /></files></plugin>
+</plugins></group></optionalFileGroups></installStep>"#
+            )
+        };
+        let xml = format!(
+            r#"<config><moduleName>M</moduleName><installSteps order="Explicit">
+<installStep name="Ratio"><optionalFileGroups><group name="Ratio" type="SelectExactlyOne"><plugins>
+<plugin name="16:9"><conditionFlags><flag name="ratio">169</flag></conditionFlags><files /></plugin>
+<plugin name="21:9"><conditionFlags><flag name="ratio">219</flag></conditionFlags><files /></plugin>
+</plugins></group></optionalFileGroups></installStep>{}{}</installSteps></config>"#,
+            step("169"),
+            step("219")
+        );
+        let f = parse(&xml).unwrap();
+        let o = f.resolve(&env(GOG_1179, &no_files), &["21:9".into(), "Experience".into()]).unwrap();
+        assert_eq!(selected(&o), ["21:9", "Experience"]);
+        assert!(o.copies.iter().any(|c| c.from == "219/exp"), "{:?}", o.copies);
+        assert_eq!(o.unused_choices, Vec::<String>::new());
+        // Two options in a shown group are still ambiguous.
+        let e = f.resolve(&env(GOG_1179, &no_files), &["e".into()]).unwrap_err().to_string();
+        assert!(e.contains("matches several options"), "{e}");
+    }
+
+    #[test]
     fn not_usable_options_are_never_picked_nor_allowed() {
         let xml = r#"<config><moduleName>M</moduleName><installSteps><installStep name="S"><optionalFileGroups>
 <group name="G" type="SelectExactlyOne"><plugins>
@@ -1083,6 +1172,26 @@ mod tests {
         assert_eq!(parse(&sloppy).unwrap().name, "Rock & Roll café");
         assert!(parse("<config>").is_err());
         assert!(parse("<other/>").unwrap_err().contains("not <config>"));
+    }
+
+    #[test]
+    fn the_body_type_follows_the_installed_body() {
+        // Bijin NPCs SE: UNP first, nothing else tells the options apart.
+        let xml = r#"<config><moduleName>Bijin NPCs</moduleName><installSteps><installStep name="Select Body Type">
+<optionalFileGroups><group name="Body Type" type="SelectExactlyOne"><plugins>
+<plugin name="UNP Body"><files><folder source="unp" destination="" /></files><typeDescriptor><type name="Optional"/></typeDescriptor></plugin>
+<plugin name="CBBE Body"><files><folder source="cbbe" destination="" /></files><typeDescriptor><type name="Optional"/></typeDescriptor></plugin>
+</plugins></group></optionalFileGroups></installStep></installSteps></config>"#;
+        let f = parse(xml).unwrap();
+        let three_ba = |p: &str| p == "3BBB.esp";
+        let o = f.resolve(&env(GOG_1179, &three_ba), &[]).unwrap();
+        assert_eq!(selected(&o), ["CBBE Body"]);
+        assert!(!o.steps[0].groups[0].ambiguous);
+        assert!(o.chosen()[0].contains("matches the installed body"), "{:?}", o.chosen());
+        // No body installed: still the first option, and said to be a guess.
+        let o = f.resolve(&env(GOG_1179, &no_files), &[]).unwrap();
+        assert_eq!(selected(&o), ["UNP Body"]);
+        assert!(o.steps[0].groups[0].ambiguous);
     }
 
     #[test]

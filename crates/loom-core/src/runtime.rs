@@ -337,6 +337,11 @@ fn has_word(lower: &str, word: &str) -> bool {
     })
 }
 
+/// "All versions including 1.7.99+": the versions it names are examples,
+/// not limits.
+const EVERY_VERSION: [&str; 6] =
+    ["all versions", "all game versions", "any version", "every version", "version independent", "version-independent"];
+
 /// How well `text` fits `rt`: versions it names, and GOG/Steam mentions.
 pub fn fit(text: &str, rt: &RuntimeInfo) -> Fit {
     let lower = text.to_lowercase();
@@ -346,10 +351,14 @@ pub fn fit(text: &str, rt: &RuntimeInfo) -> Fit {
     if let Some(v) = rt.version {
         let scored: Vec<(i32, String)> =
             mentions(text, v).iter().filter(|m| relevant(m, v)).map(|m| score_mention(m, v)).collect();
+        let every = EVERY_VERSION.iter().any(|p| has_word(&lower, p));
         // "Works with A or B": any match is enough; otherwise the worst counts.
         if let Some(best) = scored.iter().filter(|(s, _)| *s > 0).max_by_key(|(s, _)| *s) {
             score += best.0;
             notes.push(format!("{} (game {v})", best.1));
+        } else if every {
+            score += 50;
+            notes.push("for every game version".into());
         } else if let Some(worst) = scored.iter().min_by_key(|(s, _)| *s) {
             score += worst.0;
             notes.push(format!("{} (game {v})", worst.1));
@@ -423,6 +432,16 @@ mod tests {
         assert_eq!(fit("MCM Helper (1.6.1130+)", &GOG).verdict, Verdict::Match);
         assert_eq!(fit("Steam 1.7.99+ and VR", &GOG).verdict, Verdict::Mismatch);
         assert_eq!(fit("needs 1.6.1170 and later", &GOG).verdict, Verdict::Match);
+    }
+
+    #[test]
+    fn every_version_overrides_the_examples_it_names() {
+        // Grass Cache Helper NG's file description.
+        let f = fit("Compatible with SE/AE/VR/GOG all versions including 1.7.99+.", &GOG);
+        assert_eq!(f.verdict, Verdict::Match, "{f:?}");
+        assert_eq!(fit("Version independent, tested on 1.7.99", &GOG).verdict, Verdict::Match);
+        // A build named next to it that fits still counts as that build.
+        assert!(fit("all versions, built for 1.6.1179", &GOG).score > 50);
     }
 
     #[test]

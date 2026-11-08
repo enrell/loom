@@ -164,6 +164,8 @@ function facetList(items: NexusFacet[], picked: string | null, kind: "category" 
 
 async function renderSearch(el: HTMLElement): Promise<void> {
   const game = state.game;
+  // The sidebar loads the overview in the background; the search needs its Nexus domain now.
+  if (game && state.overview?.id !== game) state.overview = await api.overview(game).catch(() => null);
   await loadAdultPref();
   const opts = <T extends string>(list: { id: T; label: string }[], picked: T) =>
     list.map((o) => `<option value="${o.id}"${o.id === picked ? " selected" : ""}>${o.label}</option>`).join("");
