@@ -1,0 +1,4 @@
+# binários: o build e o loader original do SKSE (de terceiros)
+*.exe
+*.res
+package/
