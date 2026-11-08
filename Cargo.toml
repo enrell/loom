@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/loom-plugin", "crates/loom-core", "crates/loom-cli", "crates/loom-mcp"]
-exclude = ["prototypes", "apps/desktop/src-tauri"]
+exclude = ["prototypes", "apps/desktop/src-tauri", "docs/nexus-api"]
 
 [workspace.package]
 version = "0.1.0"
