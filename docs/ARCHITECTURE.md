@@ -112,6 +112,14 @@ the translation file for each installed mod, Loom installs each translation as a
 mod placed right above the mod it translates, and the generated/translated output
 stays separate from the originals.
 
+## Scene shortcuts
+
+A game can have a scene catalog, a JSON file kept outside Loom (`catalog_dirs`).
+`loom scenes apply` turns one of its entries into the files the game's engine
+needs to start a new game there (Ren'Py first), written into the
+`Generated - Scenes` mod. It is the same idea as tools: the change is a mod that
+can be toggled off, never a write to the game folder. See [SCENES.md](SCENES.md).
+
 ## MVP
 
 In:

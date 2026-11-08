@@ -96,6 +96,7 @@ impl Loom {
         if crate::wsl::inside() {
             config.openvfs_dir = config.openvfs_dir.map(|p| crate::wsl::to_linux(&p));
             config.tool_paths = config.tool_paths.iter().map(|p| crate::wsl::to_linux(p)).collect();
+            config.catalog_dirs = config.catalog_dirs.iter().map(|p| crate::wsl::to_linux(p)).collect();
         }
         let plugins = Store::new(&home);
         Ok(Self { home, config, plugins })
@@ -135,6 +136,7 @@ impl Loom {
         if crate::wsl::inside() {
             config.openvfs_dir = config.openvfs_dir.map(|p| crate::wsl::to_windows(&p));
             config.tool_paths = config.tool_paths.iter().map(|p| crate::wsl::to_windows(p)).collect();
+            config.catalog_dirs = config.catalog_dirs.iter().map(|p| crate::wsl::to_windows(p)).collect();
         }
         config.save(&self.home.join("config.toml"))
     }

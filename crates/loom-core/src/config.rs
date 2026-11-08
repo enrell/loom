@@ -28,6 +28,10 @@ pub struct Config {
     /// Extra folders searched for tools (xTranslator, xEdit, …).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tool_paths: Vec<PathBuf>,
+    /// Folders holding scene catalogs (`<game id>.json`, see docs/SCENES.md),
+    /// searched in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub catalog_dirs: Vec<PathBuf>,
     /// Marketplace import path; defaults to [`crate::marketplace::DEFAULT`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub marketplace: Option<String>,

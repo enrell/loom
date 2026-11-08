@@ -76,6 +76,9 @@ enum Command {
     /// Files the game or tools wrote.
     #[command(subcommand)]
     Overwrite(OverwriteCmd),
+    /// Start a game at a scene from its scene catalog (see `catalog_dirs`).
+    #[command(subcommand)]
+    Scenes(ScenesCmd),
     /// Download (and install) a Nexus Mods nxm:// link.
     Nxm {
         url: String,
@@ -86,7 +89,7 @@ enum Command {
     /// Nexus Mods: search, file listings, downloads.
     #[command(subcommand)]
     Nexus(NexusCmd),
-    /// Read or change settings (nexus_api_key, nexus_cookies, nexus_user_agent, openvfs_dir, launch_mode, marketplace, tool_paths, show_adult_images).
+    /// Read or change settings (nexus_api_key, nexus_cookies, nexus_user_agent, openvfs_dir, launch_mode, marketplace, tool_paths, catalog_dirs, show_adult_images).
     #[command(subcommand)]
     Config(ConfigCmd),
     /// Connect AI coding agents (Claude Code, Codex, Cursor, …) to Loom: MCP server + skill.
@@ -301,6 +304,21 @@ enum ToolCmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum ScenesCmd {
+    /// The catalog's shortcuts and scenes, and the one applied now.
+    List {
+        game: String,
+        /// Only entries with this tag.
+        #[arg(long)]
+        tag: Option<String>,
+    },
+    /// Make a new game start at a shortcut or scene (written to the "Generated - Scenes" mod).
+    Apply { game: String, id: String },
+    /// Remove the shortcut: the game starts as usual again.
+    Clear { game: String },
 }
 
 #[derive(Subcommand)]
@@ -1020,6 +1038,30 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
             }
         },
 
+        Command::Scenes(cmd) => match cmd {
+            ScenesCmd::List { game, tag } => {
+                let s = loom.game(&game)?.scenes(tag.as_deref())?;
+                Out::new(&s, scenes_text(&s))
+            }
+            ScenesCmd::Apply { game, id } => {
+                let r = loom.game(&game)?.apply_scene(&id)?;
+                let mut lines = vec![
+                    format!("{}: a new game starts at {} ({} is enabled)", r.id, r.label, r.output_mod),
+                    r.next.clone(),
+                ];
+                lines.extend(r.warnings.iter().map(|w| format!("  ! {w}")));
+                Out::new(&r, lines.join("\n"))
+            }
+            ScenesCmd::Clear { game } => {
+                let c = loom.game(&game)?.clear_scene()?;
+                let text = c.output_mod.as_ref().map_or_else(
+                    || "no scene shortcut was applied".to_owned(),
+                    |m| format!("removed {m}: the game starts as usual"),
+                );
+                Out::new(&c, text)
+            }
+        },
+
         Command::Overwrite(OverwriteCmd::ToMod { game, name }) => {
             let n = loom.game(&game)?.overwrite_to_mod(&name)?;
             Out::new(json!({ "moved": n, "mod": name }), format!("moved {n} file(s) into {name}"))
@@ -1438,6 +1480,7 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
                         c.launch_mode = (value != "auto").then_some(value);
                     }
                     "tool_paths" => c.tool_paths = std::env::split_paths(&value).collect(),
+                    "catalog_dirs" => c.catalog_dirs = std::env::split_paths(&value).collect(),
                     "show_adult_images" => c.show_adult_images = truthy(&value),
                     _ => return Err(Error::invalid(format!("unknown setting {key:?}"))),
                 }
@@ -1450,6 +1493,48 @@ fn run(cli: Cli) -> loom_core::Result<Out> {
 
 fn truthy(value: &str) -> bool {
     matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")
+}
+
+/// A scene catalog, for people: what is applied, then one line per entry.
+fn scenes_text(s: &loom_core::scenes::SceneList) -> String {
+    let mut lines = vec![format!(
+        "{} ({}, engine {}{})",
+        s.title.as_deref().unwrap_or(&s.game),
+        s.catalog.display(),
+        s.engine,
+        if s.can_apply { "" } else { "; Loom can list it but not apply it yet" }
+    )];
+    if let Some(a) = &s.applied {
+        lines.push(format!(
+            "applied: {} in {} ({})",
+            a.id,
+            a.output_mod,
+            if a.enabled { "enabled" } else { "disabled in this profile" }
+        ));
+    }
+    let entry = |e: &loom_core::scenes::Entry| {
+        let mut line = format!("  {:<12} {}", e.id, e.title);
+        if let Some(l) = &e.label {
+            let _ = write!(line, "  → {l}");
+        }
+        if !e.tags.is_empty() {
+            let _ = write!(line, "  [{}]", e.tags.join(", "));
+        }
+        if e.confidence == Some(loom_core::scenes::Confidence::Inferred) {
+            line.push_str("  (inferred)");
+        }
+        line
+    };
+    for (name, list) in [("shortcuts", &s.shortcuts), ("scenes", &s.scenes)] {
+        if !list.is_empty() {
+            lines.push(format!("{name}:"));
+            lines.extend(list.iter().map(entry));
+        }
+    }
+    if s.filtered_out > 0 {
+        lines.push(format!("({} more without that tag)", s.filtered_out));
+    }
+    lines.join("\n")
 }
 
 /// What an install did, for people: where files went and what a FOMOD asked.

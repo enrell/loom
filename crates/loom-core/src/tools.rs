@@ -268,7 +268,7 @@ impl Game {
     }
 
     /// Creates the generated mod (at the top of the profile, enabled) if needed.
-    fn ensure_generated_mod(&self, name: &str, tool: &str) -> Result<()> {
+    pub(crate) fn ensure_generated_mod(&self, name: &str, tool: &str) -> Result<()> {
         let dir = self.mods_dir().join(name);
         if !dir.is_dir() {
             std::fs::create_dir_all(&dir)
