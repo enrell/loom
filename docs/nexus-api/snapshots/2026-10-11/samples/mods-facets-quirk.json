@@ -1,0 +1,250 @@
+{
+  "data": {
+    "mods": {
+      "totalCount": 0,
+      "nodes": [],
+      "facets": [
+        {
+          "facet": "categoryName",
+          "value": "Armour",
+          "count": 11396
+        },
+        {
+          "facet": "categoryName",
+          "value": "Followers & Companions",
+          "count": 11224
+        },
+        {
+          "facet": "categoryName",
+          "value": "Patches",
+          "count": 10436
+        },
+        {
+          "facet": "categoryName",
+          "value": "Body, Face, and Hair",
+          "count": 10091
+        },
+        {
+          "facet": "categoryName",
+          "value": "Models and Textures",
+          "count": 7973
+        },
+        {
+          "facet": "categoryName",
+          "value": "Immersion",
+          "count": 7175
+        },
+        {
+          "facet": "categoryName",
+          "value": "Gameplay",
+          "count": 6547
+        },
+        {
+          "facet": "categoryName",
+          "value": "User Interface",
+          "count": 6191
+        },
+        {
+          "facet": "categoryName",
+          "value": "Weapons",
+          "count": 5698
+        },
+        {
+          "facet": "categoryName",
+          "value": "NPC",
+          "count": 5387
+        },
+        {
+          "facet": "categoryName",
+          "value": "Clothing and Accessories",
+          "count": 4006
+        },
+        {
+          "facet": "categoryName",
+          "value": "Quests and Adventures",
+          "count": 3901
+        },
+        {
+          "facet": "categoryName",
+          "value": "Creatures and Mounts",
+          "count": 3882
+        },
+        {
+          "facet": "categoryName",
+          "value": "Magic - Spells & Enchantments",
+          "count": 3498
+        },
+        {
+          "facet": "categoryName",
+          "value": "Player homes",
+          "count": 3382
+        },
+        {
+          "facet": "categoryName",
+          "value": "Miscellaneous",
+          "count": 3058
+        },
+        {
+          "facet": "categoryName",
+          "value": "Audio",
+          "count": 2954
+        },
+        {
+          "facet": "categoryName",
+          "value": "Animation",
+          "count": 2849
+        },
+        {
+          "facet": "categoryName",
+          "value": "Bug Fixes",
+          "count": 2744
+        },
+        {
+          "facet": "categoryName",
+          "value": "Cities, Towns, Villages, and Hamlets",
+          "count": 2217
+        },
+        {
+          "facet": "categoryName",
+          "value": "Utilities",
+          "count": 1927
+        },
+        {
+          "facet": "categoryName",
+          "value": "Overhauls",
+          "count": 1903
+        },
+        {
+          "facet": "categoryName",
+          "value": "Visuals and Graphics",
+          "count": 1899
+        },
+        {
+          "facet": "categoryName",
+          "value": "Environmental",
+          "count": 1829
+        },
+        {
+          "facet": "categoryName",
+          "value": "Weapons and Armour",
+          "count": 1648
+        },
+        {
+          "facet": "categoryName",
+          "value": "Alchemy",
+          "count": 1537
+        },
+        {
+          "facet": "categoryName",
+          "value": "Modders Resources",
+          "count": 1345
+        },
+        {
+          "facet": "categoryName",
+          "value": "Locations - Vanilla",
+          "count": 1230
+        },
+        {
+          "facet": "categoryName",
+          "value": "Buildings",
+          "count": 1225
+        },
+        {
+          "facet": "categoryName",
+          "value": "Combat",
+          "count": 1197
+        },
+        {
+          "facet": "categoryName",
+          "value": "Locations -  New",
+          "count": 1164
+        },
+        {
+          "facet": "categoryName",
+          "value": "Races, Classes, and Birthsigns",
+          "count": 1022
+        },
+        {
+          "facet": "categoryName",
+          "value": "Crafting",
+          "count": 1011
+        },
+        {
+          "facet": "categoryName",
+          "value": "Magic - Gameplay",
+          "count": 973
+        },
+        {
+          "facet": "categoryName",
+          "value": "Cheats and God items",
+          "count": 849
+        },
+        {
+          "facet": "categoryName",
+          "value": "Items and Objects - World",
+          "count": 759
+        },
+        {
+          "facet": "categoryName",
+          "value": "Presets - ENB and ReShade",
+          "count": 738
+        },
+        {
+          "facet": "categoryName",
+          "value": "Skills and Leveling",
+          "count": 694
+        },
+        {
+          "facet": "categoryName",
+          "value": "Dungeons",
+          "count": 677
+        },
+        {
+          "facet": "categoryName",
+          "value": "Guilds/Factions",
+          "count": 593
+        },
+        {
+          "facet": "categoryName",
+          "value": "Items and Objects - Player",
+          "count": 512
+        },
+        {
+          "facet": "categoryName",
+          "value": "Followers & Companions - Creatures",
+          "count": 510
+        },
+        {
+          "facet": "categoryName",
+          "value": "VR",
+          "count": 497
+        },
+        {
+          "facet": "categoryName",
+          "value": "Collectables, Treasure Hunts, and Puzzles",
+          "count": 383
+        },
+        {
+          "facet": "categoryName",
+          "value": "Armour - Shields",
+          "count": 347
+        },
+        {
+          "facet": "categoryName",
+          "value": "Shouts",
+          "count": 299
+        },
+        {
+          "facet": "categoryName",
+          "value": "Save Games",
+          "count": 199
+        },
+        {
+          "facet": "categoryName",
+          "value": "Stealth",
+          "count": 129
+        }
+      ]
+    }
+  }
+}

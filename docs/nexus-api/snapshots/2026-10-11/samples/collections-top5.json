@@ -1,0 +1,54 @@
+{
+  "data": {
+    "collectionsV2": {
+      "totalCount": 16270,
+      "nodes": [
+        {
+          "name": "Immersive & Adult",
+          "slug": "xxsqm4",
+          "endorsements": 34502,
+          "overallRating": "75.2",
+          "game": {
+            "domainName": "skyrimspecialedition"
+          }
+        },
+        {
+          "name": "Gate To Sovngarde",
+          "slug": "qdurkx",
+          "endorsements": 18835,
+          "overallRating": "71.8",
+          "game": {
+            "domainName": "skyrimspecialedition"
+          }
+        },
+        {
+          "name": "A StoryWealth",
+          "slug": "5atq9t",
+          "endorsements": 14837,
+          "overallRating": "78.9",
+          "game": {
+            "domainName": "fallout4"
+          }
+        },
+        {
+          "name": "Welcome to Night City 2.31a",
+          "slug": "iszwwe",
+          "endorsements": 11284,
+          "overallRating": "79.8",
+          "game": {
+            "domainName": "cyberpunk2077"
+          }
+        },
+        {
+          "name": "Constellations - A true RPG",
+          "slug": "9zfscf",
+          "endorsements": 6214,
+          "overallRating": "62.9",
+          "game": {
+            "domainName": "skyrimspecialedition"
+          }
+        }
+      ]
+    }
+  }
+}

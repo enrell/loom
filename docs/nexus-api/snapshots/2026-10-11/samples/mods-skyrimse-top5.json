@@ -1,0 +1,44 @@
+{
+  "data": {
+    "mods": {
+      "totalCount": 141705,
+      "nodes": [
+        {
+          "modId": 12604,
+          "uid": "7318624284988",
+          "name": "SkyUI",
+          "endorsements": 505082,
+          "downloads": 26062983
+        },
+        {
+          "modId": 266,
+          "uid": "7318624272650",
+          "name": "Unofficial Skyrim Special Edition Patch - USSEP",
+          "endorsements": 479216,
+          "downloads": 28065298
+        },
+        {
+          "modId": 6194,
+          "uid": "7318624278578",
+          "name": "Mod Organizer 2",
+          "endorsements": 467765,
+          "downloads": 11019200
+        },
+        {
+          "modId": 32444,
+          "uid": "7318624304828",
+          "name": "Address Library for SKSE Plugins",
+          "endorsements": 282542,
+          "downloads": 26302224
+        },
+        {
+          "modId": 659,
+          "uid": "7318624273043",
+          "name": "Static Mesh Improvement Mod - SMIM",
+          "endorsements": 273303,
+          "downloads": 17286243
+        }
+      ]
+    }
+  }
+}
