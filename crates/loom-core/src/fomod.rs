@@ -678,6 +678,14 @@ impl Fomod {
                             applied[i] = Some(*c);
                             mine.push(c.2);
                         }
+                        // The same question asked again in a later step under
+                        // the same group name (BnP asks "Younger or older"
+                        // for humans, then for elves): the answer is meant for both.
+                        ([c], Some(prev))
+                            if self.steps[prev.0].groups[prev.1].name.eq_ignore_ascii_case(&group.name) =>
+                        {
+                            mine.push(c.2);
+                        }
                         _ => {
                             let mut shown: Vec<Coords> = applied[i].into_iter().collect();
                             shown.extend(here);
@@ -1005,6 +1013,33 @@ mod tests {
         let two =
             f.resolve(&env(GOG_1179, &no_files), &["v1.5.97".into(), "v1.6.1170".into()]).unwrap_err().to_string();
         assert!(two.contains("allows one option"), "{two}");
+    }
+
+    #[test]
+    fn a_question_repeated_under_the_same_group_name_takes_one_answer() {
+        let group = |n: &str| {
+            format!(
+                r#"<group name="{n}" type="SelectExactlyOne"><plugins>
+<plugin name="Mature"><files><folder source="{n}m" /></files></plugin>
+<plugin name="Young"><files><folder source="{n}y" /></files></plugin>
+</plugins></group>"#
+            )
+        };
+        let xml = format!(
+            r#"<config><moduleName>M</moduleName><installSteps>
+<installStep name="Humans"><optionalFileGroups>{}</optionalFileGroups></installStep>
+<installStep name="Elves"><optionalFileGroups>{}</optionalFileGroups></installStep>
+<installStep name="Vampires"><optionalFileGroups>{}</optionalFileGroups></installStep>
+</installSteps></config>"#,
+            group("Younger or older"),
+            group("Younger or older").replace("{n}", "e"),
+            group("Vampire")
+        );
+        let f = parse(&xml).unwrap();
+        let o = f.resolve(&env(GOG_1179, &no_files), &["Younger or older > Young".into()]).unwrap();
+        assert_eq!(selected(&o), ["Young", "Young", "Mature"]);
+        // A bare name still has to say which group when other groups have it too.
+        assert!(f.resolve(&env(GOG_1179, &no_files), &["Young".into()]).is_err());
     }
 
     #[test]
