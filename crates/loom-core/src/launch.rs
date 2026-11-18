@@ -121,8 +121,11 @@ impl Game {
     /// Writes the load order, then runs the game in the virtual view and
     /// waits for it to exit.
     pub fn launch(&self, opts: &LaunchOptions) -> Result<LaunchReport> {
-        let exe = self.resolve_exe(opts.exe.as_deref())?;
-        let mut args = self.default_args(opts.exe.as_deref());
+        let program = opts.exe.as_deref().and_then(|id| self.programs().iter().find(|p| p.id == id));
+        let (exe, mut args) = match program {
+            Some(p) => (p.path.display().to_string(), p.args.clone()),
+            None => (self.resolve_exe(opts.exe.as_deref())?, self.default_args(opts.exe.as_deref())),
+        };
         args.extend(opts.args.iter().cloned());
         let load_order_files = if self.has_load_order() { self.deploy_load_order()? } else { Vec::new() };
         let target = Target { upper: self.overwrite_dir(), exclude: None };
@@ -174,6 +177,11 @@ impl Game {
 
     /// Runs `exe` (relative to the game root, or absolute for tools) with the
     /// game folder virtualized. `cwd` defaults to the folder of `exe`.
+    /// Where this game's run log lives.
+    fn dir_for_logs(&self) -> PathBuf {
+        self.library_dir().join("logs")
+    }
+
     pub(crate) fn run_in_view(
         &self,
         exe: &str,
@@ -187,10 +195,31 @@ impl Game {
         let before = crate::fsx::walk_files(&target.upper).map_or(0, |f| f.len());
         let layers = self.layer_dirs(target.exclude.as_deref())?;
         let started = SystemTime::now();
-        let ran = match mode {
-            Mode::Mount => self.run_mounted(exe, args, cwd, &layers, &target.upper, timeout)?,
-            Mode::Hook => self.run_hooked(exe, args, cwd, &layers, &target.upper, timeout)?,
+        let outcome = match mode {
+            Mode::Mount => self.run_mounted(exe, args, cwd, &layers, &target.upper, timeout),
+            Mode::Hook => self.run_hooked(exe, args, cwd, &layers, &target.upper, timeout),
         };
+        let took = started.elapsed().map_or(0, |d| d.as_millis());
+        let ran = match outcome {
+            Ok(ran) => ran,
+            Err(e) => {
+                crate::runlog::append(
+                    &self.dir_for_logs(),
+                    "runs",
+                    &format!("{mode:?} {exe} failed after {took} ms: {e}"),
+                );
+                return Err(e);
+            }
+        };
+        crate::runlog::append(
+            &self.dir_for_logs(),
+            "runs",
+            &format!(
+                "{mode:?} {exe} exit {} after {took} ms{}",
+                crate::runlog::code(ran.exit_code),
+                if ran.timed_out { " (stopped at the timeout)" } else { "" }
+            ),
+        );
         let after = crate::fsx::walk_files(&target.upper).map_or(0, |f| f.len());
         Ok(LaunchReport {
             mode,
@@ -240,8 +269,7 @@ impl Game {
     }
 
     /// Where the mods are projected while the game runs (Windows only).
-    #[cfg(windows)]
-    fn mountpoint(&self) -> PathBuf {
+    pub(crate) fn mountpoint(&self) -> PathBuf {
         self.library_dir().join("view")
     }
 
@@ -282,19 +310,21 @@ impl Game {
             lowers.push(Arc::new(PhysicalFs::read_only(dir).map_err(vfs_err)?));
         }
         lowers.push(Arc::new(PhysicalFs::read_only(self.root()).map_err(vfs_err)?));
-        let overlay = OverlayFs::with_layers(Arc::new(PhysicalFs::new(upper).map_err(vfs_err)?), lowers);
+        // Windows ignores case: a file moved out of a lower layer must stay
+        // hidden whatever spelling asks for it (xEdit saves over game files so).
+        let overlay = OverlayFs::with_layers(Arc::new(PhysicalFs::new(upper).map_err(vfs_err)?), lowers)
+            .case_insensitive(cfg!(windows));
         let point = self.mountpoint();
         if point.exists() && std::fs::read_dir(&point).is_ok_and(|mut d| d.next().is_some()) {
-            return Err(Error::Vfs(format!(
-                "{} is not empty — is the game already running? If not, delete that folder",
-                point.display()
-            )));
+            return Err(Error::Vfs(self.view_busy(&point)));
         }
         let mount =
             openvfs_winfsp::Mount::mount(overlay, &point, openvfs_winfsp::MountOptions::default().volume_label("Loom"))
                 .map_err(|e| Error::Vfs(e.to_string()))?;
         let view = PathBuf::from(mount.mountpoint());
         let program = if Path::new(exe).is_absolute() { PathBuf::from(exe) } else { join_rel(&view, exe) };
+        let lock = self.view_lock();
+        let _ = std::fs::write(&lock, format!("{}\n{}\n", std::process::id(), program.display()));
         let args: Vec<String> = args.iter().map(|a| a.replace("{game}", &view.display().to_string())).collect();
         let dir =
             cwd.map(Path::to_path_buf).or_else(|| program.parent().map(Path::to_path_buf)).unwrap_or(view.clone());
@@ -309,8 +339,41 @@ impl Game {
         // running, and unmounting under that game kills it.
         let outcome = child.and_then(|c| supervise(c, &view, timeout));
         drop(mount);
+        let _ = std::fs::remove_file(&lock);
         let outcome = outcome?;
         Ok(Ran { exit_code: outcome.exit_code, timed_out: outcome.timed_out, program, view })
+    }
+
+    /// Written while a program runs in the mounted view: Loom's process id and
+    /// the program, so a second start can say who holds the view.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn view_lock(&self) -> PathBuf {
+        self.library_dir().join("view.lock")
+    }
+
+    /// Why the view can't be mounted: who holds it, when Loom knows.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn view_busy(&self, point: &Path) -> String {
+        let held = std::fs::read_to_string(self.view_lock()).ok().and_then(|t| {
+            let mut lines = t.lines();
+            let pid = lines.next()?.trim().to_owned();
+            let program = lines.next()?.trim().to_owned();
+            Some((pid, program))
+        });
+        match held {
+            Some((pid, program)) => {
+                let name =
+                    Path::new(&program).file_name().map_or(program.clone(), |n| n.to_string_lossy().into_owned());
+                format!(
+                    "the view is in use by {name}, started from Loom (Loom process {pid}). Close it (or wait for it) \
+                     before starting something else; if nothing runs, delete {}",
+                    point.display()
+                )
+            }
+            None => {
+                format!("{} is not empty — is the game already running? If not, delete that folder", point.display())
+            }
+        }
     }
 
     #[cfg(not(windows))]
@@ -607,6 +670,16 @@ pub fn openvfs_binaries(configured: Option<&Path>) -> Result<(PathBuf, PathBuf)>
 mod tests {
     use super::*;
     use std::fmt::Write as _;
+
+    #[test]
+    fn a_busy_view_names_what_holds_it() {
+        let w = crate::testutil::world();
+        let point = w.game.mountpoint();
+        assert!(w.game.view_busy(&point).contains("is the game already running"));
+        std::fs::write(w.game.view_lock(), "4242\nC:\\Loom\\tools\\DynDOLOD\\TexGenx64.exe\n").unwrap();
+        let msg = w.game.view_busy(&point);
+        assert!(msg.contains("TexGenx64.exe") && msg.contains("4242"), "{msg}");
+    }
 
     #[test]
     fn a_log_is_reduced_to_what_matters() {

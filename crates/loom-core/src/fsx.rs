@@ -77,14 +77,36 @@ pub fn walk_files(dir: &Path) -> io::Result<Vec<String>> {
     Ok(out)
 }
 
+/// How many regular files are below `dir` and their total size in bytes.
+/// Sizes come from the directory listing (no per-file `stat` on Windows),
+/// so this stays fast on mods with tens of thousands of files.
+pub fn file_stats(dir: &Path) -> (usize, u64) {
+    fn go(dir: &Path, n: &mut usize, bytes: &mut u64) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
+                go(&entry.path(), n, bytes);
+            } else if ft.is_file() {
+                *n += 1;
+                *bytes += entry.metadata().map_or(0, |m| m.len());
+            }
+        }
+    }
+    let (mut n, mut bytes) = (0, 0);
+    go(dir, &mut n, &mut bytes);
+    (n, bytes)
+}
+
 /// Total size in bytes of the files below `dir`.
 pub fn dir_size(dir: &Path) -> u64 {
-    walk_files(dir)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|f| std::fs::metadata(dir.join(f)).ok())
-        .map(|m| m.len())
-        .sum()
+    file_stats(dir).1
+}
+
+/// Whether there is at least one regular file below `dir`. Stops at the first.
+pub fn has_files(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    entries.flatten().any(|e| e.file_type().is_ok_and(|ft| ft.is_file() || (ft.is_dir() && has_files(&e.path()))))
 }
 
 /// Free bytes on the drive holding `path`, when it can be told.

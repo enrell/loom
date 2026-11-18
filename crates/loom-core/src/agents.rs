@@ -34,6 +34,8 @@ const SKILL_FILES: &[(&str, &str)] = &[
     ("references/doctor.md", include_str!("../assets/skill/references/doctor.md")),
     ("references/plugins.md", include_str!("../assets/skill/references/plugins.md")),
     ("references/tools.md", include_str!("../assets/skill/references/tools.md")),
+    ("references/lod.md", include_str!("../assets/skill/references/lod.md")),
+    ("references/crashes.md", include_str!("../assets/skill/references/crashes.md")),
     ("references/cli.md", include_str!("../assets/skill/references/cli.md")),
     ("references/fomod.md", include_str!("../assets/skill/references/fomod.md")),
     ("references/big-installs.md", include_str!("../assets/skill/references/big-installs.md")),
