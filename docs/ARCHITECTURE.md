@@ -83,6 +83,14 @@ backends:
 - **hook**: no driver. `openvfs-inject` starts the game with the openvfs hook DLL,
   which virtualizes the game folder inside that one process.
 
+On Linux the mount mode is a FUSE mount (`openvfs-fuse`) with every layer wrapped
+in `CaseFoldFs`, so the view ignores case as NTFS does. Windows programs run the
+way Steam starts them: the Steam Linux Runtime entry point, then
+`proton waitforexitandrun <exe>`, with the game's `compatdata/<appid>` prefix
+(`proton.rs` finds the Proton, the runtime and the prefix from Steam's files).
+The Windows user folders in plugin templates (`%LOCALAPPDATA%`, `%MYGAMES%`) are
+the prefix's, and paths handed to Windows programs are Wine paths (`Z:\…`).
+
 Either way, nothing on disk outside Loom's library changes — except the load
 order file games keep in `%LOCALAPPDATA%`, which Loom writes and backs up once.
 

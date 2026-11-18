@@ -2,21 +2,24 @@
 //!
 //! Two backends, both from openvfs:
 //!
-//! * **mount** (default when WinFsp is installed): the merged view —
-//!   `[runtime files, enabled mods…, game]`, with a writable upper layer — is
-//!   mounted as a real folder and the program runs from there. Every process
-//!   sees it, so launchers that start the game as a child (script extenders)
-//!   work. A `steam_appid.txt` is added *to the view only*, so Steam games
-//!   don't restart themselves from their real folder.
-//! * **hook**: no driver needed. `openvfs-inject` starts the program with the
-//!   openvfs hook DLL, which virtualizes the game folder for that one process.
+//! * **mount** (default when WinFsp, or FUSE on Linux, is available): the
+//!   merged view — `[runtime files, enabled mods…, game]`, with a writable
+//!   upper layer — is mounted as a real folder and the program runs from
+//!   there. Every process sees it, so launchers that start the game as a
+//!   child (script extenders) work. A `steam_appid.txt` is added *to the view
+//!   only*, so Steam games don't restart themselves from their real folder.
+//!   On Linux the view is a FUSE mount that ignores case like Windows does,
+//!   and Windows programs run under the game's Proton, in its prefix.
+//! * **hook** (Windows only): no driver needed. `openvfs-inject` starts the
+//!   program with the openvfs hook DLL, which virtualizes the game folder for
+//!   that one process.
 //!
 //! In both, the game folder itself is never written: writes land in the
 //! profile's overwrite folder (or, for tools, in a generated mod).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -241,7 +244,7 @@ impl Game {
             .spec()
             .logs
             .iter()
-            .filter_map(|t| crate::paths::expand_glob(t, Some(self.root())).ok())
+            .filter_map(|t| self.expand_glob_path(t).ok())
             .flatten()
             .filter_map(|p| {
                 let modified = std::fs::metadata(&p).ok().filter(std::fs::Metadata::is_file)?.modified().ok()?;
@@ -268,22 +271,28 @@ impl Game {
         Ok(out)
     }
 
-    /// Where the mods are projected while the game runs (Windows only).
+    /// Where the mods are projected while the game runs (mount mode).
     pub(crate) fn mountpoint(&self) -> PathBuf {
         self.library_dir().join("view")
     }
 
-    #[cfg(windows)]
-    fn run_mounted(
-        &self,
-        exe: &str,
-        args: &[String],
-        cwd: Option<&Path>,
-        layers: &[(String, PathBuf)],
-        upper: &Path,
-        timeout: Option<Duration>,
-    ) -> Result<Ran> {
+    /// The merged view: runtime files (`steam_appid.txt`), the enabled mods
+    /// in priority order, then the game, under the writable `upper`. On
+    /// Linux every layer ignores case, as NTFS does for the same layers on
+    /// Windows: mods spell `Data/Textures` and `data/textures` freely.
+    #[cfg(any(windows, target_os = "linux"))]
+    fn view_fs(&self, exe: &str, layers: &[(String, PathBuf)], upper: &Path) -> Result<openvfs::OverlayFs> {
         use openvfs::{FileSystem, MemoryFs, OverlayFs, PhysicalFs, Vfs};
+        fn fold<F: FileSystem + 'static>(fs: F) -> Arc<dyn FileSystem> {
+            #[cfg(target_os = "linux")]
+            {
+                Arc::new(openvfs::CaseFoldFs::new(fs))
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                Arc::new(fs)
+            }
+        }
         let vfs_err = |e: openvfs::VfsError| Error::Vfs(e.to_string());
         let runtime = Arc::new(MemoryFs::new());
         // Steam games started outside Steam look for steam_appid.txt next
@@ -305,15 +314,28 @@ impl Game {
                 .map_err(vfs_err)?;
             }
         }
-        let mut lowers: Vec<Arc<dyn FileSystem>> = vec![runtime];
+        let mut lowers: Vec<Arc<dyn FileSystem>> = vec![fold(runtime)];
         for (_, dir) in layers {
-            lowers.push(Arc::new(PhysicalFs::read_only(dir).map_err(vfs_err)?));
+            lowers.push(fold(PhysicalFs::read_only(dir).map_err(vfs_err)?));
         }
-        lowers.push(Arc::new(PhysicalFs::read_only(self.root()).map_err(vfs_err)?));
-        // Windows ignores case: a file moved out of a lower layer must stay
-        // hidden whatever spelling asks for it (xEdit saves over game files so).
-        let overlay = OverlayFs::with_layers(Arc::new(PhysicalFs::new(upper).map_err(vfs_err)?), lowers)
-            .case_insensitive(cfg!(windows));
+        lowers.push(fold(PhysicalFs::read_only(self.root()).map_err(vfs_err)?));
+        // Windows ignores case (and so do Windows programs under Wine): a
+        // file moved out of a lower layer must stay hidden whatever spelling
+        // asks for it (xEdit saves over game files so).
+        Ok(OverlayFs::with_layers(fold(PhysicalFs::new(upper).map_err(vfs_err)?), lowers).case_insensitive(true))
+    }
+
+    #[cfg(windows)]
+    fn run_mounted(
+        &self,
+        exe: &str,
+        args: &[String],
+        cwd: Option<&Path>,
+        layers: &[(String, PathBuf)],
+        upper: &Path,
+        timeout: Option<Duration>,
+    ) -> Result<Ran> {
+        let overlay = self.view_fs(exe, layers, upper)?;
         let point = self.mountpoint();
         if point.exists() && std::fs::read_dir(&point).is_ok_and(|mut d| d.next().is_some()) {
             return Err(Error::Vfs(self.view_busy(&point)));
@@ -346,13 +368,13 @@ impl Game {
 
     /// Written while a program runs in the mounted view: Loom's process id and
     /// the program, so a second start can say who holds the view.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     fn view_lock(&self) -> PathBuf {
         self.library_dir().join("view.lock")
     }
 
     /// Why the view can't be mounted: who holds it, when Loom knows.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     fn view_busy(&self, point: &Path) -> String {
         let held = std::fs::read_to_string(self.view_lock()).ok().and_then(|t| {
             let mut lines = t.lines();
@@ -376,7 +398,116 @@ impl Game {
         }
     }
 
-    #[cfg(not(windows))]
+    /// Linux: the view is a FUSE mount; Windows programs run under the
+    /// game's Proton, in its prefix, the way Steam starts them.
+    #[cfg(target_os = "linux")]
+    fn run_mounted(
+        &self,
+        exe: &str,
+        args: &[String],
+        cwd: Option<&Path>,
+        layers: &[(String, PathBuf)],
+        upper: &Path,
+        timeout: Option<Duration>,
+    ) -> Result<Ran> {
+        let point = self.mountpoint();
+        self.clear_stale_view(&point)?;
+        if point.exists() && std::fs::read_dir(&point).is_ok_and(|mut d| d.next().is_some()) {
+            return Err(Error::Vfs(self.view_busy(&point)));
+        }
+        // Check what the run needs before mounting anything.
+        let compat =
+            if crate::proton::is_windows_program(Path::new(exe)) { Some(self.proton_ready(exe)?) } else { None };
+        std::fs::create_dir_all(&point).ctx(|| format!("creating {}", point.display()))?;
+        let overlay = self.view_fs(exe, layers, upper)?;
+        let mount = openvfs_fuse::Mount::mount(
+            overlay,
+            &point,
+            openvfs_fuse::MountOptions::default().case_insensitive(true).fs_name("loom"),
+        )
+        .map_err(|e| Error::Vfs(format!("mounting the view at {}: {e}", point.display())))?;
+        let view = mount.mountpoint().to_path_buf();
+        let program = if Path::new(exe).is_absolute() { PathBuf::from(exe) } else { join_rel(&view, exe) };
+        let lock = self.view_lock();
+        let _ = std::fs::write(&lock, format!("{}\n{}\n", std::process::id(), program.display()));
+        let shown = |p: &Path| compat.as_ref().map_or_else(|| p.display().to_string(), |c| c.guest_path(p));
+        let args: Vec<String> = args.iter().map(|a| a.replace("{game}", &shown(&view))).collect();
+        let dir =
+            cwd.map(Path::to_path_buf).or_else(|| program.parent().map(Path::to_path_buf)).unwrap_or(view.clone());
+        let mut cmd = if let Some(c) = &compat {
+            c.command(&program, &args, &view, &[&view, self.loom.home(), self.root()])?
+        } else {
+            let mut c = Command::new(&program);
+            c.args(&args);
+            c
+        };
+        let child =
+            cmd.current_dir(&dir).stdout(child_stdout()).spawn().ctx(|| format!("starting {}", program.display()));
+        let outcome = child.and_then(|c| wait_tree(c, timeout, compat.as_ref()));
+        // `proton waitforexitandrun` returns once every Windows process in
+        // the prefix is gone; nothing runs from the view any more.
+        drop(mount);
+        let _ = std::fs::remove_file(&lock);
+        let (exit_code, timed_out) = outcome?;
+        Ok(Ran { exit_code, timed_out, program, view })
+    }
+
+    /// Linux: the game's Proton setup, or why a Windows program can't run.
+    #[cfg(target_os = "linux")]
+    fn proton_ready(&self, exe: &str) -> Result<crate::proton::Compat> {
+        let compat = self.compat().ok_or_else(|| {
+            Error::invalid(format!(
+                "{exe} is a Windows program, and Loom found no Proton prefix for {}: Loom runs games installed \
+                 through Steam on Linux (or set `prefix` and `proton` in its instance.toml)",
+                self.id()
+            ))
+        })?;
+        if compat.proton.is_none() {
+            return Err(Error::invalid(format!(
+                "no Proton is installed for Steam app {}: pick one in Steam (game Properties → Compatibility)",
+                compat.app_id
+            )));
+        }
+        if !compat.prefix_ready() {
+            return Err(Error::invalid(format!(
+                "the game's Proton prefix ({}) doesn't exist yet: start the game once from Steam, quit, and try again",
+                compat.prefix().display()
+            )));
+        }
+        if !crate::proton::steam_running() {
+            return Err(Error::invalid("Steam is not running: open Steam (it can stay minimized) and try again"));
+        }
+        Ok(compat)
+    }
+
+    /// A view still mounted by a Loom that is gone (crashed or killed)
+    /// answers nothing; unmount it so the next run can mount again.
+    #[cfg(target_os = "linux")]
+    fn clear_stale_view(&self, point: &Path) -> Result<()> {
+        if !is_mountpoint(point) {
+            return Ok(());
+        }
+        let holder = std::fs::read_to_string(self.view_lock())
+            .ok()
+            .and_then(|t| t.lines().next().map(|l| l.trim().to_owned()))
+            .filter(|pid| !pid.is_empty() && Path::new("/proc").join(pid).exists());
+        if holder.is_some() {
+            return Err(Error::Vfs(self.view_busy(point)));
+        }
+        for tool in ["fusermount3", "fusermount"] {
+            if Command::new(tool).args(["-u", "-z"]).arg(point).status().is_ok_and(|s| s.success()) {
+                let _ = std::fs::remove_file(self.view_lock());
+                return Ok(());
+            }
+        }
+        Err(Error::Vfs(format!(
+            "{} is still mounted from an earlier run and could not be unmounted; run `fusermount3 -u -z {}`",
+            point.display(),
+            point.display()
+        )))
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn run_mounted(
         &self,
         _exe: &str,
@@ -387,7 +518,7 @@ impl Game {
         _timeout: Option<Duration>,
     ) -> Result<Ran> {
         let _ = self;
-        Err(Error::Vfs("mount mode needs Windows with WinFsp".into()))
+        Err(Error::Vfs("mount mode needs Windows with WinFsp or Linux with FUSE".into()))
     }
 
     fn run_hooked(
@@ -399,6 +530,9 @@ impl Game {
         upper: &Path,
         timeout: Option<Duration>,
     ) -> Result<Ran> {
+        if crate::library::native_linux() {
+            return Err(Error::Vfs("hook mode is Windows-only; on Linux games run in the mounted view (FUSE)".into()));
+        }
         let (inject, dll) = openvfs_binaries(self.loom.config.openvfs_dir.as_deref())?;
         let config = serde_json::json!({
             "virtual_root": self.root(),
@@ -635,10 +769,101 @@ pub fn mount_available() -> bool {
     {
         openvfs_winfsp::Mount::is_available()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::library::native_linux() && openvfs_fuse::Mount::is_available()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         false
     }
+}
+
+/// Linux: whether `path` is a mount point (a line of `/proc/self/mountinfo`).
+#[cfg(target_os = "linux")]
+fn is_mountpoint(path: &Path) -> bool {
+    let Ok(info) = std::fs::read_to_string("/proc/self/mountinfo") else { return false };
+    let want = path.display().to_string();
+    // Field 5 is the mount point, with spaces and other bytes escaped as octal.
+    info.lines().filter_map(|l| l.split(' ').nth(4)).any(|m| unescape_mountinfo(m) == want)
+}
+
+#[cfg(target_os = "linux")]
+fn unescape_mountinfo(field: &str) -> String {
+    let mut out = Vec::new();
+    let b = field.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 4 <= b.len() && b[i + 1..i + 4].iter().all(u8::is_ascii_digit) {
+            out.push(u8::from_str_radix(&field[i + 1..i + 4], 8).unwrap_or(b'?'));
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Linux: waits for the program and, at the timeout, stops it with
+/// everything it started (and the prefix's Wine processes).
+#[cfg(target_os = "linux")]
+fn wait_tree(
+    child: std::process::Child,
+    timeout: Option<Duration>,
+    compat: Option<&crate::proton::Compat>,
+) -> Result<(Option<i32>, bool)> {
+    let pid = sysinfo::Pid::from_u32(child.id());
+    let mut child = child;
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().ctx(|| "waiting for the program".to_owned())? {
+            return Ok((status.code(), false));
+        }
+        if timeout.is_some_and(|t| started.elapsed() >= t) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let mut sys = sysinfo::System::new();
+    for _ in 0..10 {
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        let mut doomed: std::collections::HashSet<sysinfo::Pid> = std::iter::once(pid).collect();
+        loop {
+            let more: Vec<_> = sys
+                .processes()
+                .iter()
+                .filter(|(p, proc_)| !doomed.contains(*p) && proc_.parent().is_some_and(|pp| doomed.contains(&pp)))
+                .map(|(p, _)| *p)
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            doomed.extend(more);
+        }
+        for p in &doomed {
+            if let Some(proc_) = sys.process(*p) {
+                proc_.kill();
+            }
+        }
+        // Wine processes may have been handed to the runtime's reaper;
+        // the prefix's wineserver ends them all.
+        if let Some(c) = compat
+            && let Some(proton) = &c.proton
+        {
+            let _ = Command::new(proton.join("files").join("bin").join("wineserver"))
+                .arg("-k")
+                .env("WINEPREFIX", c.prefix())
+                .status();
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        if child.try_wait().ctx(|| "waiting for the program".to_owned())?.is_some() {
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok((None, true))
 }
 
 /// `(openvfs-inject.exe, openvfs_hook.dll)` from the configured folder, the

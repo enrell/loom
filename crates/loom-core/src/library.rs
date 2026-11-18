@@ -28,6 +28,14 @@ pub struct Instance {
     /// Programs the user added to start inside the game's view.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub programs: Vec<Program>,
+    /// Linux: the Proton folder to run the game with, instead of the one
+    /// Steam uses for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proton: Option<PathBuf>,
+    /// Linux: the Wine prefix (`.../pfx`), instead of Steam's
+    /// `compatdata/<appid>/pfx`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<PathBuf>,
 }
 
 /// A program the user starts inside the game's virtual view (a tool or a
@@ -192,7 +200,14 @@ impl Loom {
         for sub in ["mods", "downloads", "profiles"] {
             std::fs::create_dir_all(dir.join(sub)).ctx(|| format!("creating {}", dir.display()))?;
         }
-        let instance = Instance { game: id.into(), path, profile: "default".into(), programs: Vec::new() };
+        let instance = Instance {
+            game: id.into(),
+            path,
+            profile: "default".into(),
+            programs: Vec::new(),
+            proton: None,
+            prefix: None,
+        };
         write_toml(&instance_path, &instance.stored())?;
         let game = Game { dir, instance, plugin, loom: self.clone() };
         if !game.profile_dir("default").exists() {
@@ -266,6 +281,12 @@ fn missing_requirement(spec: &GameSpec, dir: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Linux itself, not Windows and not a WSL distribution sharing the Windows
+/// library: games run under Proton here.
+pub fn native_linux() -> bool {
+    cfg!(target_os = "linux") && !crate::wsl::inside()
+}
+
 pub(crate) fn write_toml<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let text = toml::to_string_pretty(value).expect("serializable");
     fsx::write_atomic(path, text.as_bytes()).ctx(|| format!("writing {}", path.display()))
@@ -297,6 +318,44 @@ impl Game {
     /// The game's real install folder.
     pub fn root(&self) -> &Path {
         &self.instance.path
+    }
+
+    /// Linux: how this Windows game runs under Proton (its prefix, the
+    /// Proton and runtime Steam uses). `None` on Windows, inside WSL, and
+    /// for games that aren't Windows programs in a Steam library.
+    pub fn compat(&self) -> Option<crate::proton::Compat> {
+        if !native_linux() {
+            return None;
+        }
+        let exe = self.spec().executables.iter().find(|e| e.default).or_else(|| self.spec().executables.first())?;
+        if !crate::proton::is_windows_program(Path::new(&exe.path)) {
+            return None;
+        }
+        let overrides =
+            crate::proton::Overrides { proton: self.instance.proton.clone(), prefix: self.instance.prefix.clone() };
+        crate::proton::for_game(self.root(), &self.spec().detect.steam, &overrides)
+    }
+
+    /// Expands a plugin path template for this game: `{game}` is its folder,
+    /// and the Windows user folders are its Proton prefix's on Linux.
+    pub fn expand_path(&self, template: &str) -> Result<PathBuf> {
+        let prefix = self.compat().map(|c| c.prefix());
+        crate::paths::expand_in(template, Some(self.root()), prefix.as_deref())
+    }
+
+    /// [`Self::expand_path`] with `*` / `?` matched against the folders.
+    pub fn expand_glob_path(&self, template: &str) -> Result<Vec<PathBuf>> {
+        let prefix = self.compat().map(|c| c.prefix());
+        crate::paths::expand_glob_in(template, Some(self.root()), prefix.as_deref())
+    }
+
+    /// `path` as the game's programs see it: through Wine's drives for a
+    /// Proton game, as it is everywhere else.
+    pub fn guest_path(&self, path: &Path) -> String {
+        match self.compat() {
+            Some(c) => c.guest_path(path),
+            None => path.display().to_string(),
+        }
     }
 
     pub fn library_dir(&self) -> &Path {

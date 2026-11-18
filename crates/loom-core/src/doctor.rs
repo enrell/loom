@@ -39,7 +39,62 @@ fn p(
     Problem { severity, code, message: message.into(), subject: subject.into(), fix }
 }
 
+/// The folders on the way to `path` that have a sibling with the same name in
+/// another case (`share/Loom` next to `share/loom`), as `(folder, sibling)`.
+fn case_twins(path: &std::path::Path) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
+    let mut out = Vec::new();
+    for dir in path.ancestors() {
+        let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else { continue };
+        let Ok(entries) = std::fs::read_dir(parent) else { continue };
+        let name = name.to_string_lossy();
+        for e in entries.flatten() {
+            let other = e.file_name().to_string_lossy().into_owned();
+            if other != name && other.to_lowercase() == name.to_lowercase() {
+                out.push((dir.to_path_buf(), e.path()));
+            }
+        }
+    }
+    out.reverse();
+    out
+}
+
 impl Game {
+    /// Linux: can this Windows game run under Proton from Loom?
+    fn check_proton(&self, out: &mut Vec<Problem>) {
+        let Some(exe) = self.spec().executables.iter().find(|e| e.default) else { return };
+        if !crate::proton::is_windows_program(std::path::Path::new(&exe.path)) {
+            return;
+        }
+        let Some(compat) = self.compat() else {
+            out.push(p(
+                Severity::Error,
+                "no-proton-prefix",
+                self.root().display().to_string(),
+                "this is a Windows game, and it isn't in a Steam library, so Loom can't find its Proton prefix",
+                Some(format!("set `prefix` and `proton` in {}", self.library_dir().join("instance.toml").display())),
+            ));
+            return;
+        };
+        if compat.proton.is_none() {
+            out.push(p(
+                Severity::Error,
+                "no-proton",
+                format!("Steam app {}", compat.app_id),
+                "no Proton is installed for this game",
+                Some("pick one in Steam: the game's Properties → Compatibility".into()),
+            ));
+        }
+        if !compat.prefix_ready() {
+            out.push(p(
+                Severity::Warning,
+                "proton-prefix-missing",
+                compat.prefix().display().to_string(),
+                "the game's Proton prefix doesn't exist yet; the load order and logs live there",
+                Some("start the game once from Steam, then quit".into()),
+            ));
+        }
+    }
+
     /// Runs every check. Errors first.
     pub fn doctor(&self) -> Vec<Problem> {
         let mut out = Vec::new();
@@ -66,16 +121,44 @@ impl Game {
                 Some(format!("loom plugin add {}", self.plugin.lock.source.trim_start_matches("path:"))),
             ));
         }
-        let vfs_ok = crate::launch::mount_available()
-            || crate::launch::openvfs_binaries(self.loom.config.openvfs_dir.as_deref()).is_ok();
-        if !vfs_ok {
-            out.push(p(
-                Severity::Error,
-                "no-vfs",
-                "openvfs",
-                "games can't be started: neither WinFsp nor the openvfs hook binaries are available",
-                Some("winget install WinFsp.WinFsp".into()),
-            ));
+        if crate::library::native_linux() {
+            if !crate::launch::mount_available() {
+                out.push(p(
+                    Severity::Error,
+                    "no-vfs",
+                    "openvfs",
+                    "games can't be started: FUSE is not available (no /dev/fuse or fusermount3)",
+                    Some("sudo pacman -S fuse3   # or your distribution's fuse3 package".into()),
+                ));
+            }
+            self.check_proton(&mut out);
+            for (path, twin) in case_twins(&self.mountpoint()) {
+                out.push(p(
+                    Severity::Error,
+                    "case-twin",
+                    path.display().to_string(),
+                    format!(
+                        "{} and {} differ only in case: Windows programs (the game under Proton) see them as one \
+                         folder, and one that lowercases its paths opens the wrong one (Community Shaders then \
+                         fails to compile every shader)",
+                        path.display(),
+                        twin.display()
+                    ),
+                    Some(format!("rename or remove {}", twin.display())),
+                ));
+            }
+        } else {
+            let vfs_ok = crate::launch::mount_available()
+                || crate::launch::openvfs_binaries(self.loom.config.openvfs_dir.as_deref()).is_ok();
+            if !vfs_ok {
+                out.push(p(
+                    Severity::Error,
+                    "no-vfs",
+                    "openvfs",
+                    "games can't be started: neither WinFsp nor the openvfs hook binaries are available",
+                    Some("winget install WinFsp.WinFsp".into()),
+                ));
+            }
         }
 
         match self.profile() {
@@ -478,5 +561,32 @@ mod tests {
         install(&w, "SKSE", &[("skse64_loader.exe", &fake_pe(None, None)), ("skse64_1_5_97.dll", &loader(9))]);
         install(&w, "NeedsNew", &[("SKSE/Plugins/new.dll", &needs_new_extender())]);
         assert!(problems(&w, "native-plugin-incompatible").is_empty());
+    }
+
+    #[test]
+    fn folders_that_differ_only_in_case_are_found() {
+        let t = tempfile::tempdir().unwrap();
+        let view = t.path().join("share").join("Loom").join("games").join("x").join("view");
+        std::fs::create_dir_all(&view).unwrap();
+        assert_eq!(super::case_twins(&view), Vec::new());
+        std::fs::create_dir_all(t.path().join("share").join("loom")).unwrap();
+        let twins = super::case_twins(&view);
+        assert_eq!(twins.len(), 1, "{twins:?}");
+        assert!(twins[0].0.ends_with("share/Loom") && twins[0].1.ends_with("share/loom"));
+    }
+
+    #[test]
+    fn a_mod_can_provide_the_game_executable() {
+        use crate::runtime::Version;
+        let w = world();
+        std::fs::write(w.game.root().join("SkyrimSE.exe"), fake_pe(Some(((1 << 16) | 6, 1179 << 16)), None)).unwrap();
+        assert_eq!(w.game.runtime().version, Some(Version::new(1, 6, 1179)));
+        // A downgrade kept out of the game folder: the view runs this build.
+        install(
+            &w,
+            "Downgrade",
+            &[("SkyrimSE.exe", &fake_pe(Some(((1 << 16) | 6, 1170 << 16)), None)), ("skse64_loader.exe", b"x")],
+        );
+        assert_eq!(w.game.runtime().version, Some(Version::new(1, 6, 1170)));
     }
 }

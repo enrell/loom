@@ -396,22 +396,34 @@ impl Game {
                         }
                     }
                     if placed.rels.is_empty() {
-                        placed.warnings.push(format!(
-                            "the FOMOD installer {:?} selected no files; the archive was laid out by its folders",
-                            fomod.name
-                        ));
-                    } else {
-                        missing.sort();
-                        missing.dedup();
-                        placed.layout.push(format!("FOMOD installer {:?}", fomod.name));
-                        placed.fomod = Some(FomodSummary {
-                            name: fomod.name.clone(),
-                            chosen: outcome.chosen(),
-                            guessed: outcome.ambiguous(),
-                            unused_choices: outcome.unused_choices.clone(),
-                            missing,
-                        });
+                        // Laying the archive out by its folders would install
+                        // every option at once: all of a patch hub's patches,
+                        // or a sky mod's alternatives on top of each other.
+                        let open: Vec<String> = outcome
+                            .steps
+                            .iter()
+                            .flat_map(|s| &s.groups)
+                            .filter(|g| !g.options.iter().any(|o| o.selected))
+                            .map(|g| format!("{:?}", g.name))
+                            .collect();
+                        return Err(Error::invalid(format!(
+                            "the FOMOD installer {:?} selects no files with these answers{}. Nothing in it may \
+                             apply to this setup (a patch hub for mods that are not installed); otherwise answer \
+                             its questions with choices (loom_fomod_options lists them)",
+                            fomod.name,
+                            if open.is_empty() { String::new() } else { format!("; unanswered: {}", open.join(", ")) }
+                        )));
                     }
+                    missing.sort();
+                    missing.dedup();
+                    placed.layout.push(format!("FOMOD installer {:?}", fomod.name));
+                    placed.fomod = Some(FomodSummary {
+                        name: fomod.name.clone(),
+                        chosen: outcome.chosen(),
+                        guessed: outcome.ambiguous(),
+                        unused_choices: outcome.unused_choices.clone(),
+                        missing,
+                    });
                 }
                 Err(e) if opts.choices.is_empty() => {
                     placed.warnings.push(format!("the FOMOD installer was ignored: {e}"));

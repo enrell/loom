@@ -120,6 +120,9 @@ fn extractors(archive: &Path, dest: &Path, only: Option<&str>) -> Vec<(PathBuf, 
         let mut args = vec!["x".into(), "-y".into(), "-bd".into(), out, archive.into()];
         if let Some(pattern) = only {
             args.push(format!("-ir!{pattern}").into());
+            // 7-Zip matches names case-sensitively on Linux: `*moduleconfig.xml`
+            // would miss the usual `fomod/ModuleConfig.xml`.
+            args.push("-ssc-".into());
         }
         (PathBuf::from(exe), args)
     };

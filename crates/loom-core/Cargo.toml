@@ -36,6 +36,9 @@ roxmltree = "0.21.1"
 goblin = { version = "0.10", default-features = false, features = ["std", "pe32", "pe64"] }
 sysinfo = { version = "0.38", default-features = false, features = ["system", "disk"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+openvfs-fuse = { path = "../../../openvfs/crates/openvfs-fuse" }
+
 [target.'cfg(windows)'.dependencies]
 openvfs-winfsp = { path = "../../../openvfs/crates/openvfs-winfsp" }
 winreg = "0.56"

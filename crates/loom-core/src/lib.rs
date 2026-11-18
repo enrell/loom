@@ -25,6 +25,7 @@ pub mod paths;
 pub mod pe;
 pub mod plugins;
 pub mod profile;
+pub mod proton;
 pub mod runlog;
 pub mod runtime;
 #[cfg(test)]

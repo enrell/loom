@@ -32,8 +32,9 @@ problem). Do not run long operations before they ask.
 - **Plugin load order** (Bethesda games: .esm/.esp/.esl) is separate from mod
   priority. Masters must load before the plugins that need them.
 - **Profiles** are independent mod lists for the same game.
-- Library location: `%LOCALAPPDATA%\Loom` (or `LOOM_HOME`); mods in
-  `games\<id>\mods\`, downloads in `games\<id>\downloads\`.
+- Library location: `%LOCALAPPDATA%\Loom` on Windows, `~/.local/share/Loom`
+  on Linux (or `LOOM_HOME`); mods in `games/<id>/mods/`, downloads in
+  `games/<id>/downloads/`.
 
 ## Which reference to read
 

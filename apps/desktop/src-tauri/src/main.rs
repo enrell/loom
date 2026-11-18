@@ -575,6 +575,7 @@ fn take_nxm(app: State<'_, App>) -> Vec<String> {
 }
 
 /// Makes Loom this user's `nxm://` handler (HKCU, no admin).
+#[cfg(windows)]
 #[tauri::command]
 fn register_nxm() -> Res<String> {
     let exe = std::env::current_exe().map_err(s)?.display().to_string();
@@ -587,6 +588,42 @@ fn register_nxm() -> Res<String> {
     reg(&["add", base, "/v", "URL Protocol", "/d", "", "/f"])?;
     reg(&["add", &format!(r"{base}\shell\open\command"), "/ve", "/d", &format!("\"{exe}\" \"%1\""), "/f"])?;
     Ok(format!("Loom ({exe}) now opens nxm:// links."))
+}
+
+/// Makes Loom this user's `nxm://` handler: a launcher entry that takes the
+/// link (the one `scripts/install.sh` writes, or a new one), set as the
+/// default for `x-scheme-handler/nxm` with `xdg-mime`. No root needed.
+#[cfg(not(windows))]
+#[tauri::command]
+fn register_nxm() -> Res<String> {
+    const ID: &str = "dev.loom.app.desktop";
+    let exe = std::env::current_exe().map_err(s)?;
+    let apps = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
+        .ok_or("HOME is not set")?
+        .join("applications");
+    let entry = apps.join(ID);
+    let current = std::fs::read_to_string(&entry).unwrap_or_default();
+    if !current.contains("x-scheme-handler/nxm") {
+        std::fs::create_dir_all(&apps).map_err(s)?;
+        let text = format!(
+            "[Desktop Entry]\nType=Application\nName=Loom\nGenericName=Mod Manager\n\
+             Exec=\"{}\" %u\nIcon=dev.loom.app\nTerminal=false\nCategories=Game;Utility;\n\
+             MimeType=x-scheme-handler/nxm;\nStartupWMClass=loom-desktop\n",
+            exe.display()
+        );
+        std::fs::write(&entry, text).map_err(s)?;
+        let _ = std::process::Command::new("update-desktop-database").arg(&apps).output();
+    }
+    let out = std::process::Command::new("xdg-mime")
+        .args(["default", ID, "x-scheme-handler/nxm"])
+        .output()
+        .map_err(|e| format!("xdg-mime could not run ({e}); install xdg-utils"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    Ok(format!("Loom ({}) now opens nxm:// links.", exe.display()))
 }
 
 fn nxm_args(args: impl IntoIterator<Item = String>) -> Vec<String> {

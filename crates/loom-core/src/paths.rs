@@ -15,10 +15,19 @@ pub fn default_home() -> PathBuf {
 /// Expands a plugin path template (`%LOCALAPPDATA%/Skyrim Special Edition/Plugins.txt`,
 /// `{game}/Data`). `game` is the game root, when known.
 pub fn expand(template: &str, game: Option<&Path>) -> Result<PathBuf> {
+    expand_in(template, game, None)
+}
+
+/// [`expand`] for a game that runs in a Wine prefix (Proton on Linux): the
+/// Windows user folders (`%LOCALAPPDATA%`, `%MYGAMES%`, …) are the prefix's.
+pub fn expand_in(template: &str, game: Option<&Path>, prefix: Option<&Path>) -> Result<PathBuf> {
     let (var, rest) = match template.find(['/', '\\']) {
         Some(i) => (&template[..i], &template[i + 1..]),
         None => (template, ""),
     };
+    if let Some(base) = prefix.and_then(|p| crate::proton::known_folder(p, var)) {
+        return Ok(join_rel(&base, rest));
+    }
     let base = match var {
         "%LOCALAPPDATA%" => dirs::data_local_dir(),
         "%APPDATA%" => dirs::data_dir(),
@@ -37,11 +46,16 @@ pub fn expand(template: &str, game: Option<&Path>) -> Result<PathBuf> {
 /// Like [`expand`], but a `*` / `?` in any component after the variable is
 /// matched against the folder's entries. Missing folders match nothing.
 pub fn expand_glob(template: &str, game: Option<&Path>) -> Result<Vec<PathBuf>> {
+    expand_glob_in(template, game, None)
+}
+
+/// [`expand_glob`] with the user folders of a Wine prefix (see [`expand_in`]).
+pub fn expand_glob_in(template: &str, game: Option<&Path>, prefix: Option<&Path>) -> Result<Vec<PathBuf>> {
     let (var, rest) = match template.find(['/', '\\']) {
         Some(i) => (&template[..i], &template[i + 1..]),
         None => (template, ""),
     };
-    let base = expand(var, game)?;
+    let base = expand_in(var, game, prefix)?;
     let mut found = vec![base];
     for part in rest.split(['/', '\\']).filter(|c| !c.is_empty()) {
         let mut next = Vec::new();
@@ -127,6 +141,17 @@ mod tests {
         assert_eq!(expand("{game}/Data/Plugins.txt", Some(g)).unwrap(), g.join("Data").join("Plugins.txt"));
         assert!(expand("%LOCALAPPDATA%/Skyrim/Plugins.txt", None).unwrap().ends_with("Skyrim/Plugins.txt"));
         assert!(expand("C:/x", None).is_err());
+    }
+
+    #[test]
+    fn user_folders_of_a_prefix() {
+        let pfx = Path::new("/steam/compatdata/489830/pfx");
+        assert_eq!(
+            expand_in("%LOCALAPPDATA%/Skyrim Special Edition/Plugins.txt", None, Some(pfx)).unwrap(),
+            pfx.join("drive_c/users/steamuser/AppData/Local/Skyrim Special Edition/Plugins.txt")
+        );
+        let g = Path::new("/games/x");
+        assert_eq!(expand_in("{game}/Data", Some(g), Some(pfx)).unwrap(), g.join("Data"));
     }
 
     #[test]

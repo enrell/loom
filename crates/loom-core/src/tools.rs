@@ -72,8 +72,8 @@ impl Game {
             return arg.to_owned();
         };
         let template = crate::loadorder::apply_store_folder(self.id(), &arg[at..], self.runtime().store);
-        match crate::paths::expand(&template, Some(self.root())) {
-            Ok(path) => format!("{}{}", &arg[..at], path.display()),
+        match self.expand_path(&template) {
+            Ok(path) => format!("{}{}", &arg[..at], self.guest_path(&path)),
             Err(_) => arg.to_owned(),
         }
     }
@@ -128,7 +128,7 @@ impl Game {
                 roots.push(own);
             }
         }
-        roots.extend(t.search.iter().filter_map(|s| crate::paths::expand(s, Some(self.root())).ok()));
+        roots.extend(t.search.iter().filter_map(|s| self.expand_path(s).ok()));
         roots.push(self.root().to_path_buf());
         if let Ok(p) = self.profile() {
             roots.extend(p.enabled().map(|m| self.mods_dir().join(m)));
@@ -156,8 +156,10 @@ impl Game {
         };
         let mode = if t.needs_mount {
             if !crate::launch::mount_available() {
+                let needs =
+                    if cfg!(windows) { "WinFsp (winget install WinFsp.WinFsp)" } else { "FUSE (the fuse3 package)" };
                 return Err(Error::invalid(format!(
-                    "{} only sees your mods in a mounted view, which needs WinFsp (winget install WinFsp.WinFsp)",
+                    "{} only sees your mods in a mounted view, which needs {needs}",
                     t.name
                 )));
             }
@@ -173,10 +175,14 @@ impl Game {
             std::fs::create_dir_all(&data).ctx(|| format!("creating {}", data.display()))?;
         }
         let view = if mode == Mode::Mount { self.mountpoint() } else { self.root().to_path_buf() };
+        // What the tool reads must name folders the way it sees them: under
+        // Proton that is Wine's `Z:\…`, not the Linux path.
+        let view_shown = self.guest_path(&view);
+        let data_shown = self.guest_path(&data);
         for seed in &t.seed {
             let file = data.join(&seed.file);
             if !file.exists() {
-                std::fs::write(&file, seed.content.replace("{game}", &view.display().to_string()))
+                std::fs::write(&file, seed.content.replace("{game}", &view_shown))
                     .ctx(|| format!("writing {}", file.display()))?;
             }
         }
@@ -184,21 +190,34 @@ impl Game {
             let Some(file) = exe.parent().map(|d| d.join(&patch.file)) else { continue };
             let Ok(text) = std::fs::read_to_string(&file) else { continue };
             if text.contains(&patch.find) {
-                let with = patch.replace.replace("{game}", &view.display().to_string());
+                let with = patch.replace.replace("{game}", &view_shown);
                 std::fs::write(&file, text.replacen(&patch.find, &with, 1))
                     .ctx(|| format!("writing {}", file.display()))?;
             }
         }
         let mut args: Vec<String> =
-            t.args.iter().map(|a| self.expand_user_paths(&a.replace("{data}", &data.display().to_string()))).collect();
+            t.args.iter().map(|a| self.expand_user_paths(&a.replace("{data}", &data_shown))).collect();
         args.extend(extra_args.iter().cloned());
         // Tools that sort or read plugins (LOOT, xEdit, DynDOLOD) take the
         // order from the game's Plugins.txt: put the profile's there.
         if self.has_load_order() {
             self.deploy_load_order()?;
         }
-        let cwd = exe.parent().map(Path::to_path_buf);
-        let run = self.run_in_view(&exe.display().to_string(), &args, cwd.as_deref(), &target, mode, None)?;
+        // A tool that ships inside a mod (BodySlide, Nemesis) reads the files
+        // next to it, and other mods add to those folders (slider sets,
+        // patches). In the mounted view it sees them all, so it runs from there.
+        let in_view = (mode == Mode::Mount).then(|| exe.strip_prefix(self.mods_dir()).ok()).flatten().and_then(|rel| {
+            let mut parts = rel.components();
+            parts.next(); // the mod's own folder
+            let rel = parts.as_path().to_string_lossy().replace('\\', "/");
+            (!rel.is_empty()).then_some(rel)
+        });
+        let run = if let Some(rel) = in_view {
+            self.run_in_view(&rel, &args, None, &target, mode, None)?
+        } else {
+            let cwd = exe.parent().map(Path::to_path_buf);
+            self.run_in_view(&exe.display().to_string(), &args, cwd.as_deref(), &target, mode, None)?
+        };
         if let (Some(dir), Some(name), Some(parent)) = (&t.output_dir, &output_mod, exe.parent()) {
             self.collect_output(&crate::paths::join_rel(parent, dir), &self.mods_dir().join(name))?;
         }
