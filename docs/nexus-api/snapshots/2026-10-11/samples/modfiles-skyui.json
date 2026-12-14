@@ -1,0 +1,177 @@
+{
+  "data": {
+    "modFiles": [
+      {
+        "fileId": 35169,
+        "uid": "7318624307553",
+        "name": "SkyUI_5_1_SE",
+        "version": "5.1SE",
+        "category": "ARCHIVED",
+        "sizeInBytes": "2778523",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 35407,
+        "uid": "7318624307791",
+        "name": "SkyUI_5_2_SE",
+        "version": "5.2SE",
+        "category": "OLD_VERSION",
+        "sizeInBytes": "2783417",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 734709,
+        "uid": "7318625007093",
+        "name": "SkyUI",
+        "version": "6.0",
+        "category": "ARCHIVED",
+        "sizeInBytes": "2635133",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 734711,
+        "uid": "7318625007095",
+        "name": "Simplified Chinese Patch",
+        "version": "1.0",
+        "category": "ARCHIVED",
+        "sizeInBytes": "7844",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 734719,
+        "uid": "7318625007103",
+        "name": "SkyUI",
+        "version": "6.1",
+        "category": "ARCHIVED",
+        "sizeInBytes": "2633757",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 734726,
+        "uid": "7318625007110",
+        "name": "Simplified Chinese Patch",
+        "version": "1.1",
+        "category": "ARCHIVED",
+        "sizeInBytes": "7860",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 734727,
+        "uid": "7318625007111",
+        "name": "SkyUI",
+        "version": "6.2",
+        "category": "ARCHIVED",
+        "sizeInBytes": "2635128",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 734841,
+        "uid": "7318625007225",
+        "name": "SkyUI",
+        "version": "6.3",
+        "category": "ARCHIVED",
+        "sizeInBytes": "2637567",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 734844,
+        "uid": "7318625007228",
+        "name": "SkyUI SDK",
+        "version": "1.0",
+        "category": "ARCHIVED",
+        "sizeInBytes": "15920",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 734848,
+        "uid": "7318625007232",
+        "name": "SkyUI SDK",
+        "version": "1.0",
+        "category": "OPTIONAL",
+        "sizeInBytes": "8460",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 734858,
+        "uid": "7318625007242",
+        "name": "SkyUI",
+        "version": "6.4",
+        "category": "ARCHIVED",
+        "sizeInBytes": "2635045",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 735025,
+        "uid": "7318625007409",
+        "name": "Simplified Chinese Patch",
+        "version": "1.1",
+        "category": "OPTIONAL",
+        "sizeInBytes": "3439",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 735460,
+        "uid": "7318625007844",
+        "name": "SkyUI",
+        "version": "6.5",
+        "category": "OLD_VERSION",
+        "sizeInBytes": "2729062",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 735504,
+        "uid": "7318625007888",
+        "name": "SkyUI",
+        "version": "6.6",
+        "category": "ARCHIVED",
+        "sizeInBytes": "2676972",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 735710,
+        "uid": "7318625008094",
+        "name": "SkyUI",
+        "version": "6.7",
+        "category": "ARCHIVED",
+        "sizeInBytes": "2679972",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 739315,
+        "uid": "7318625011699",
+        "name": "SkyUI",
+        "version": "6.8",
+        "category": "OLD_VERSION",
+        "sizeInBytes": "2679404",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 743194,
+        "uid": "7318625015578",
+        "name": "SkyUI",
+        "version": "6.9",
+        "category": "OLD_VERSION",
+        "sizeInBytes": "2695090",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 748320,
+        "uid": "7318625020704",
+        "name": "SkyUI",
+        "version": "6.10",
+        "category": "OLD_VERSION",
+        "sizeInBytes": "2691345",
+        "scannedV2": "VERIFIED"
+      },
+      {
+        "fileId": 749043,
+        "uid": "7318625021427",
+        "name": "SkyUI",
+        "version": "6.11",
+        "category": "MAIN",
+        "sizeInBytes": "2693003",
+        "scannedV2": "VERIFIED"
+      }
+    ]
+  }
+}

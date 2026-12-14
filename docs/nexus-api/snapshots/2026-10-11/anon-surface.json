@@ -1,0 +1,361 @@
+{
+  "badges": {
+    "status": 200,
+    "accessible": true,
+    "value": "[4 items]"
+  },
+  "blockedAuthors": {
+    "status": 200,
+    "accessible": true,
+    "value": "[0 items]"
+  },
+  "blockedTags": {
+    "status": 200,
+    "accessible": true,
+    "value": "[0 items]"
+  },
+  "categories": {
+    "status": 200,
+    "accessible": true,
+    "value": "[5 items]"
+  },
+  "category": {
+    "status": 200,
+    "accessible": true,
+    "value": "{__typename}"
+  },
+  "collection": {
+    "status": 200,
+    "accessible": true,
+    "value": "{id,name,slug,collectionStatus}"
+  },
+  "collectionGames": {
+    "status": 200,
+    "accessible": true,
+    "value": "[281 items]"
+  },
+  "collectionRevision": {
+    "status": 200,
+    "accessible": true,
+    "value": "{revisionNumber,status,modCount}"
+  },
+  "collectionRevisionUploadUrl": {
+    "status": 200,
+    "accessible": true,
+    "value": "{__typename}"
+  },
+  "collectionsV2": {
+    "status": 200,
+    "accessible": true,
+    "value": "totalCount=16270"
+  },
+  "comment": {
+    "status": 200,
+    "accessible": true,
+    "value": "{__typename}"
+  },
+  "commentThread": {
+    "status": 200,
+    "accessible": true,
+    "value": "{__typename}"
+  },
+  "csamHashCheck": {
+    "status": 200,
+    "accessible": true,
+    "value": "[1 items]"
+  },
+  "externalVideo": {
+    "status": 200,
+    "accessible": true,
+    "value": "{__typename}"
+  },
+  "fileHash": {
+    "status": 200,
+    "accessible": true,
+    "value": "[497 items]"
+  },
+  "fileHashes": {
+    "status": 200,
+    "accessible": true,
+    "value": "[497 items]"
+  },
+  "game": {
+    "status": 200,
+    "accessible": true,
+    "value": "{id,name,modCount}"
+  },
+  "games": {
+    "status": 200,
+    "accessible": true,
+    "value": "totalCount=5510"
+  },
+  "legacyBlockedAuthors": {
+    "status": 200,
+    "accessible": true,
+    "value": "[0 items]"
+  },
+  "legacyMods": {
+    "status": 200,
+    "accessible": true,
+    "value": "totalCount=1"
+  },
+  "legacyModsByDomain": {
+    "status": 200,
+    "accessible": true,
+    "value": "totalCount=1"
+  },
+  "media": {
+    "status": 200,
+    "accessible": true,
+    "value": "totalCount=1855300"
+  },
+  "mod": {
+    "status": 200,
+    "accessible": true,
+    "value": "{modId,name}"
+  },
+  "modEndorsers": {
+    "status": 200,
+    "accessible": true,
+    "value": "{__typename}"
+  },
+  "modFileContents": {
+    "status": 200,
+    "accessible": true,
+    "value": "totalCount=721362499"
+  },
+  "modFiles": {
+    "status": 200,
+    "accessible": true,
+    "value": "[19 items]"
+  },
+  "modFilesByUid": {
+    "status": 200,
+    "accessible": true,
+    "value": "totalCount=1"
+  },
+  "moderationReason": {
+    "status": 200,
+    "accessible": false,
+    "error": "ModerationReason with id 1 not found"
+  },
+  "moderationReasons": {
+    "status": 200,
+    "accessible": true,
+    "value": "[7 items]"
+  },
+  "mods": {
+    "status": 200,
+    "accessible": true,
+    "value": "totalCount=141704"
+  },
+  "modsByUid": {
+    "status": 200,
+    "accessible": true,
+    "value": "totalCount=1"
+  },
+  "news": {
+    "status": 200,
+    "accessible": true,
+    "value": "totalCount=1472"
+  },
+  "personalApiKey": {
+    "status": 200,
+    "accessible": false
+  },
+  "privateMessageUrl": {
+    "status": 200,
+    "accessible": true,
+    "value": "https://forums.nexusmods.com/messenger/compose/?to=1"
+  },
+  "requestMediaUploadUrl": {
+    "status": 200,
+    "accessible": true,
+    "value": "{__typename}"
+  },
+  "searchComments": {
+    "status": 200,
+    "accessible": true,
+    "value": "{__typename}"
+  },
+  "speedtestUrls": {
+    "status": 200,
+    "accessible": true,
+    "value": "[7 items]"
+  },
+  "tag": {
+    "status": 200,
+    "accessible": false,
+    "error": "Tag with id 1 not found"
+  },
+  "tagCategories": {
+    "status": 200,
+    "accessible": true,
+    "value": "[0 items]"
+  },
+  "tagCategory": {
+    "status": 200,
+    "accessible": false,
+    "error": "TagCategory with id 1 not found"
+  },
+  "tags": {
+    "status": 200,
+    "accessible": true,
+    "value": "[24 items]"
+  },
+  "user": {
+    "status": 200,
+    "accessible": true,
+    "value": "{__typename}"
+  },
+  "userByName": {
+    "status": 200,
+    "accessible": true,
+    "value": "{__typename}"
+  },
+  "users": {
+    "status": 200,
+    "accessible": true,
+    "value": "totalCount=1"
+  },
+  "modViewerFields": {
+    "status": 200,
+    "accessible": true,
+    "value": "{viewerEndorsed,viewerTracked,viewerDownloaded,viewerUpdateAvailable}"
+  },
+  "ageVerificationInfo": {
+    "status": 200,
+    "accessible": false,
+    "error": "You must be logged in to view your age verification info"
+  },
+  "applications": {
+    "status": 200,
+    "accessible": false,
+    "error": "You must be logged in to view applications"
+  },
+  "currentWarnings": {
+    "status": 200,
+    "accessible": false,
+    "error": "You must be logged in to view your warnings"
+  },
+  "favouriteGames": {
+    "status": 200,
+    "accessible": false,
+    "error": "You must be logged in to view your favourite games"
+  },
+  "ignoredUsers": {
+    "status": 200,
+    "accessible": true,
+    "value": "[0 items]"
+  },
+  "myCollections": {
+    "status": 200,
+    "accessible": false,
+    "error": "not allowed to get_my_collections? this Class"
+  },
+  "moderationWarnings": {
+    "status": 200,
+    "accessible": false,
+    "error": "You must be logged in to retrieve moderation warnings"
+  },
+  "optedInMods": {
+    "status": 200,
+    "accessible": false,
+    "error": "An object of type OptedInMods was hidden due to permissions"
+  },
+  "preferences": {
+    "status": 200,
+    "accessible": false,
+    "error": "You must be logged in to retrieve user preferences"
+  },
+  "startAgeVerificationAppealFlow": {
+    "status": 200,
+    "accessible": false,
+    "error": "You must be logged in to age verify"
+  },
+  "startAgeVerificationFlow": {
+    "status": 200,
+    "accessible": false,
+    "error": "You must be logged in to age verify"
+  },
+  "temporalArchiveSearch": {
+    "status": 200,
+    "accessible": false,
+    "error": "Only admins can view Temporal archive searches"
+  },
+  "temporalWorkflowInspection": {
+    "status": 200,
+    "accessible": false,
+    "error": "Only admins can inspect Temporal workflows"
+  },
+  "temporalWorkflowStatus": {
+    "status": 200,
+    "accessible": false,
+    "error": "You do not have permission to view Temporal workflow status"
+  },
+  "uploads": {
+    "status": 200,
+    "accessible": false,
+    "error": "Authentication required to view uploads"
+  },
+  "userDonationPreferences": {
+    "status": 200,
+    "accessible": false,
+    "error": "ERROR: Not authorized to access this resource"
+  },
+  "userMonthlyReport": {
+    "status": 200,
+    "accessible": false,
+    "error": "An object of type UserMonthlyReport was hidden due to permissions"
+  },
+  "userMonthlyReportById": {
+    "status": 200,
+    "accessible": false,
+    "error": "Wallet::DonationReport with id 1 not found"
+  },
+  "userMonthlySummary": {
+    "status": 200,
+    "accessible": false,
+    "error": "An object of type UserMonthlySummary was hidden due to permissions"
+  },
+  "wallets": {
+    "status": 200,
+    "accessible": false,
+    "error": "An object of type WalletList was hidden due to permissions"
+  },
+  "modsAdult": {
+    "status": 200,
+    "accessible": true,
+    "value": "totalCount=19448"
+  },
+  "mutation:createModEndorsement": {
+    "status": 200,
+    "accessible": false,
+    "error": "not allowed to endorse? this Mod"
+  },
+  "mutation:abstainFromModEndorsement": {
+    "status": 200,
+    "accessible": false,
+    "error": "not allowed to endorse? this Mod"
+  },
+  "mutation:trackMod": {
+    "status": 200,
+    "accessible": false,
+    "error": "not allowed to track? this Class"
+  },
+  "mutation:untrackMod": {
+    "status": 200,
+    "accessible": false,
+    "error": "not allowed to track? this Class"
+  },
+  "mutation:giveKudos": {
+    "status": 200,
+    "accessible": false,
+    "error": "You must be logged in to give kudos to another user"
+  },
+  "mutation:createCollection": {
+    "status": 200,
+    "accessible": false,
+    "error": "Failed to read collection upload: Aws::S3::Errors::NotFound"
+  }
+}

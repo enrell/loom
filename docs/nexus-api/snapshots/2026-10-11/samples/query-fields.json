@@ -1,0 +1,197 @@
+{
+  "data": {
+    "__type": {
+      "fields": [
+        {
+          "name": "ageVerificationInfo"
+        },
+        {
+          "name": "applications"
+        },
+        {
+          "name": "badges"
+        },
+        {
+          "name": "blockedTags"
+        },
+        {
+          "name": "categories"
+        },
+        {
+          "name": "category"
+        },
+        {
+          "name": "collection"
+        },
+        {
+          "name": "collectionGames"
+        },
+        {
+          "name": "collectionRevision"
+        },
+        {
+          "name": "collectionRevisionUploadUrl"
+        },
+        {
+          "name": "collectionsV2"
+        },
+        {
+          "name": "comment"
+        },
+        {
+          "name": "commentThread"
+        },
+        {
+          "name": "csamDeletionRequests"
+        },
+        {
+          "name": "csamHashCheck"
+        },
+        {
+          "name": "currentWarnings"
+        },
+        {
+          "name": "externalVideo"
+        },
+        {
+          "name": "favouriteGames"
+        },
+        {
+          "name": "fileHash"
+        },
+        {
+          "name": "fileHashes"
+        },
+        {
+          "name": "game"
+        },
+        {
+          "name": "gameArtwork"
+        },
+        {
+          "name": "games"
+        },
+        {
+          "name": "ignoredUsers"
+        },
+        {
+          "name": "legacyMods"
+        },
+        {
+          "name": "legacyModsByDomain"
+        },
+        {
+          "name": "legacyTags"
+        },
+        {
+          "name": "media"
+        },
+        {
+          "name": "mod"
+        },
+        {
+          "name": "modEndorsers"
+        },
+        {
+          "name": "modFileContents"
+        },
+        {
+          "name": "modFiles"
+        },
+        {
+          "name": "modFilesByUid"
+        },
+        {
+          "name": "moderationReason"
+        },
+        {
+          "name": "moderationReasons"
+        },
+        {
+          "name": "moderationWarnings"
+        },
+        {
+          "name": "mods"
+        },
+        {
+          "name": "modsByUid"
+        },
+        {
+          "name": "news"
+        },
+        {
+          "name": "optedInMods"
+        },
+        {
+          "name": "personalApiKey"
+        },
+        {
+          "name": "preferences"
+        },
+        {
+          "name": "privateMessageUrl"
+        },
+        {
+          "name": "requestMediaUploadUrl"
+        },
+        {
+          "name": "searchComments"
+        },
+        {
+          "name": "speedtestUrls"
+        },
+        {
+          "name": "startAgeVerificationAppealFlow"
+        },
+        {
+          "name": "startAgeVerificationFlow"
+        },
+        {
+          "name": "tag"
+        },
+        {
+          "name": "tagCategories"
+        },
+        {
+          "name": "tagCategory"
+        },
+        {
+          "name": "tags"
+        },
+        {
+          "name": "temporalArchiveSearch"
+        },
+        {
+          "name": "temporalWorkflowInspection"
+        },
+        {
+          "name": "temporalWorkflowStatus"
+        },
+        {
+          "name": "uploads"
+        },
+        {
+          "name": "user"
+        },
+        {
+          "name": "userByName"
+        },
+        {
+          "name": "userDonationPreferences"
+        },
+        {
+          "name": "userMonthlyReport"
+        },
+        {
+          "name": "userMonthlyReportById"
+        },
+        {
+          "name": "userMonthlySummary"
+        },
+        {
+          "name": "users"
+        }
+      ]
+    }
+  }
+}
