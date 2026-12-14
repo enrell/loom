@@ -47,7 +47,7 @@ Read the file that matches the request before acting; read several if needed.
 | install many mods, a whole modlist, "make my game look better" | `references/big-installs.md` |
 | fix a broken setup, missing masters, load order errors, conflicts | `references/doctor.md` |
 | add a game, find or install game support, write or validate a plugin | `references/plugins.md` |
-| run translators, xEdit, BodySlide, patchers; launch the game (SKSE) | `references/tools.md` |
+| run translators, xEdit, BodySlide, patchers; launch the game (SKSE); start a game at a scene from a scene catalog | `references/tools.md` |
 | distant LOD (xLODGen, TexGen, DynDOLOD), grass cache, cleaning masters; a tool window seems stuck | `references/lod.md` |
 | the game or a tool crashed, closes to desktop (CTD) or freezes; find out why | `references/crashes.md` |
 | use the command line instead of MCP, scripts, `--json`, settings | `references/cli.md` |

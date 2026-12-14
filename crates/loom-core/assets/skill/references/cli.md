@@ -26,8 +26,9 @@ machine-readable output; `--home <dir>` or `LOOM_HOME` selects another library.
 | `loom nxm <link>` | download an `nxm://` link |
 | `loom tool list / run <game>` | companion tools |
 | `loom overwrite to-mod <game> <name>` | keep generated files as a mod |
+| `loom scenes list <game> [--tag t] / apply <game> <id> / clear <game>` | scene catalog: list, start a new game at an entry, back to normal |
 | `loom launch <game> [--exe id] [--mode mount\|hook] [--timeout secs] [-- args]` | start the game; with `--timeout`, stop it and report the logs |
-| `loom config get / set` | settings (nexus_api_key, nexus_cookies, openvfs_dir, launch_mode, marketplace, tool_paths) |
+| `loom config get / set` | settings (nexus_api_key, nexus_cookies, openvfs_dir, launch_mode, marketplace, tool_paths, catalog_dirs) |
 | `loom agents list / setup [--all] [--in windows\|wsl\|<distro>] / remove / skill <dir>` | connect AI agents on Windows and in WSL; export this skill |
 | `loom mcp` | MCP server on stdio |
 

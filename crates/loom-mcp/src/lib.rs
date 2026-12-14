@@ -394,6 +394,24 @@ fn tools() -> Vec<Tool> {
             },
         },
         Tool {
+            name: "loom_scenes",
+            description: "The game's scene catalog (a <game id>.json in one of the catalog_dirs): named shortcuts and indexed scenes, each with the label the game starts at, tags and the values set first; plus the entry applied now and whether its mod is enabled. can_apply is false when Loom has no adapter for the catalog's engine yet.",
+            params: &[GAME, ("tag", "string", "Only entries with this tag", false)],
+            handler: |l, a| to_json(l.game(str_arg(a, "game")?)?.scenes(opt_str(a, "tag"))?),
+        },
+        Tool {
+            name: "loom_scene_apply",
+            description: "Make a new game start at a shortcut or scene from loom_scenes. Writes the engine's small start file into the 'Generated - Scenes' mod (enabled in the active profile, replacing any earlier shortcut); the game folder is never written. Only when the user asked for that scene. Undo with loom_scene_clear or by disabling the mod.",
+            params: &[GAME, ("id", "string", "Shortcut or scene id from loom_scenes", true)],
+            handler: |l, a| to_json(l.game(str_arg(a, "game")?)?.apply_scene(str_arg(a, "id")?)?),
+        },
+        Tool {
+            name: "loom_scene_clear",
+            description: "Remove the scene shortcut (the 'Generated - Scenes' mod and what the engine compiled from it): the game starts as usual again.",
+            params: &[GAME],
+            handler: |l, a| to_json(l.game(str_arg(a, "game")?)?.clear_scene()?),
+        },
+        Tool {
             name: "loom_overwrite_to_mod",
             description: "Move files the game wrote (the overwrite folder) into a mod.",
             params: &[GAME, ("name", "string", "Mod to create or extend", true)],
@@ -747,6 +765,9 @@ mod tests {
             "loom_downloads",
             "loom_downloads_clean",
             "loom_disk_usage",
+            "loom_scenes",
+            "loom_scene_apply",
+            "loom_scene_clear",
         ] {
             assert_eq!(tool(name)["inputSchema"]["type"], "object");
         }
@@ -764,6 +785,7 @@ mod tests {
             ("loom_nexus_download", "choices"),
             ("loom_nexus_files", "all"),
             ("loom_launch", "timeout"),
+            ("loom_scenes", "tag"),
         ] {
             assert!(tool(name)["inputSchema"]["properties"].get(param).is_some(), "{name} lacks {param}");
         }
@@ -775,5 +797,8 @@ mod tests {
         assert_eq!(bad["result"]["isError"], true);
         let none = call("loom_fomod_options", json!({ "game": "nope" }));
         assert_eq!(none["result"]["isError"], true);
+        assert_eq!(tool("loom_scene_apply")["inputSchema"]["required"], json!(["game", "id"]));
+        let no_id = call("loom_scene_apply", json!({ "game": "nope" }));
+        assert_eq!(no_id["result"]["isError"], true);
     }
 }

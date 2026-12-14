@@ -28,6 +28,7 @@ pub mod profile;
 pub mod proton;
 pub mod runlog;
 pub mod runtime;
+pub mod scenes;
 #[cfg(test)]
 mod testutil;
 pub mod tools;
