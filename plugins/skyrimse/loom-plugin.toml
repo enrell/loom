@@ -31,7 +31,7 @@ requires = ["SkyrimSE.exe", "Data"]
 [game.mods]
 data_dir = "Data"
 data_markers = ["*.esp", "*.esm", "meshes", "textures", "scripts", "interface", "sound", "music", "strings", "seq", "video", "shaders", "materials", "*.bsa", "*.esl", "skse", "lodsettings", "grass", "shadersfx", "calientetools", "dyndolod", "nemesis_engine", "netscriptframework", "platform"]
-root_markers = ["skse64_loader.exe", "skse64_*.dll", "enbseries", "enblocal.ini", "d3d11.dll", "d3dcompiler_46e.dll", "d3dx9_42.dll", "dxgi.dll", "reshade-shaders"]
+root_markers = ["skse64_loader.exe", "skse64_*.dll", "enbseries", "enblocal.ini", "d3d11.dll", "d3dcompiler_46e.dll", "d3dcompiler_47.dll", "d3dx9_42.dll", "dxgi.dll", "reshade-shaders"]
 fallback = "data"
 
 # SKSE plugins (DLLs) are checked against the game's version and SKSE's own
@@ -77,16 +77,33 @@ name = "SSEEdit"
 description = "Plugin editor and conflict detector (xEdit)."
 exe = ["SSEEdit.exe", "xEdit.exe"]
 homepage = "https://www.nexusmods.com/skyrimspecialedition/mods/164"
-args = ["-D:{game}/Data"]
+args = ["-D:{game}/Data", "-I:%MYGAMES%/Skyrim Special Edition/Skyrim.ini", "-P:%LOCALAPPDATA%/Skyrim Special Edition/Plugins.txt"]
 agent_notes = """xEdit edits plugins directly. Run it inside the view so it sees the modded load order; save patches (e.g. a merged patch) and they land in the generated mod, which Loom keeps above the mods it patches."""
 
 [[tools]]
 id = "bodyslide"
 name = "BodySlide"
 description = "Builds body and outfit meshes."
-exe = ["BodySlide x64.exe"]
+exe = ["BodySlide x64.exe", "BodySlide.exe"]
 homepage = "https://www.nexusmods.com/skyrimspecialedition/mods/201"
 agent_notes = """Built meshes go to the generated mod; rebuild after changing body or outfit mods."""
+
+# BodySlide looks the game up in the registry (store builds such as GOG are
+# not there) and asks on every start; point it at the game Loom shows it.
+[[tools.patch]]
+file = "Config.xml"
+find = "<TargetGame>-1</TargetGame>"
+replace = "<TargetGame>4</TargetGame>"
+
+[[tools.patch]]
+file = "Config.xml"
+find = "<SkyrimSpecialEdition></SkyrimSpecialEdition>"
+replace = '<SkyrimSpecialEdition>{game}\Data\</SkyrimSpecialEdition>'
+
+[[tools.patch]]
+file = "Config.xml"
+find = "<GameDataPath></GameDataPath>"
+replace = '<GameDataPath>{game}\Data\</GameDataPath>'
 
 [[tools]]
 id = "nemesis"
@@ -100,24 +117,70 @@ agent_notes = """Re-run after adding or removing animation mods; its output (gen
 id = "pandora"
 name = "Pandora Behaviour Engine"
 description = "Generates animation behavior files from Nemesis and FNIS patches."
-exe = ["Pandora Behaviour Engine+.exe"]
+# 5.x ships as `Engine+.exe`; 4.x as `Pandora Behaviour Engine+.exe`.
+exe = ["Pandora Behaviour Engine+.exe", "Engine+.exe"]
 homepage = "https://www.nexusmods.com/skyrimspecialedition/mods/133232"
-agent_notes = """Re-run after adding or removing animation mods. Its output becomes the generated mod and must stay enabled. Use this or Nemesis for a load order, not both."""
+args = ["--tesv={game}", "--auto_run", "--auto_close"]
+agent_notes = """Re-run after adding or removing animation mods. Its output becomes the generated mod and must stay enabled. Use this or Nemesis for a load order, not both. It runs unattended (--auto_run/--auto_close) with the patches ticked in Pandora_Engine/ActiveMods.json of the generated mod: a JSON array of {"code","active","priority"} (code = the folder under Nemesis_Engine/mod or the code in Pandora_Engine/mod/*/info.xml; higher priority wins). With no such file every patch is active. Its -o/--output option is ignored: output goes to the game's Data folder (the generated mod). It quits with no error code on failure: read Pandora_Engine/Engine.log for "CRITICAL FAILURE" and the "Pandora Mod N" lines."""
+
+[[tools]]
+id = "xlodgen"
+name = "xLODGen"
+description = "Generates terrain LOD (distant land meshes and textures)."
+exe = ["xLODGenx64.exe"]
+homepage = "https://stepmodifications.org/forum/topic/13451-xlodgen-terrain-lod-beta-for-fnv-fo3-fo4-fo4vr-tes5-sse-tes5vr-enderal-enderalse/"
+# xEdit looks for the Steam folders; these follow the installed store.
+args = ["-sse", "-D:{game}/Data", "-I:%MYGAMES%/Skyrim Special Edition/Skyrim.ini", "-P:%LOCALAPPDATA%/Skyrim Special Edition/Plugins.txt"]
+agent_notes = """Interactive: the user selects the worldspaces and presses Generate. Run it before TexGen and DynDOLOD; enable the 'xLODGen Resource - SSE Terrain Tamriel' mod only for this run and disable it afterwards: its SSE-Terrain-Tamriel.esm must never be active in the game or for DynDOLOD. Its output becomes the 'Generated - xLODGen' mod; keep it enabled below the 'Generated - DynDOLOD' mod."""
 
 [[tools]]
 id = "texgen"
 name = "TexGen"
 description = "Builds LOD billboards and textures for DynDOLOD."
 exe = ["TexGenx64.exe"]
+outside_game = true
+output_dir = "TexGen_Output"
 homepage = "https://www.nexusmods.com/skyrimspecialedition/mods/68518"
-args = ["-sse"]
-agent_notes = """Ships in the DynDOLOD 3 standalone. Run it before DynDOLOD. What it writes becomes the 'Generated - TexGen' mod; keep that enabled, then run DynDOLOD."""
+args = ["-sse", "-D:{game}/Data", "-I:%MYGAMES%/Skyrim Special Edition/Skyrim.ini", "-P:%LOCALAPPDATA%/Skyrim Special Edition/Plugins.txt"]
+agent_notes = """Ships in the DynDOLOD 3 standalone; it refuses folders inside the game or the user profile (Loom installs it to C:\\Loom\\tools). Run it before DynDOLOD. Loom moves what it writes to TexGen_Output (or the zip from 'Zip and Exit') into the 'Generated - TexGen' mod; keep that enabled, then run DynDOLOD."""
 
 [[tools]]
 id = "dyndolod"
 name = "DynDOLOD"
 description = "Generates distant object and tree LOD."
 exe = ["DynDOLODx64.exe"]
+outside_game = true
+output_dir = "DynDOLOD_Output"
 homepage = "https://www.nexusmods.com/skyrimspecialedition/mods/68518"
-args = ["-sse"]
-agent_notes = """Run TexGen first and keep its generated mod enabled, then run this. DynDOLOD's output becomes the 'Generated - DynDOLOD' mod and must stay enabled above the mods it covers. A GOG game reads Plugins.txt from the 'Skyrim Special Edition GOG' folder."""
+args = ["-sse", "-D:{game}/Data", "-I:%MYGAMES%/Skyrim Special Edition/Skyrim.ini", "-P:%LOCALAPPDATA%/Skyrim Special Edition/Plugins.txt"]
+agent_notes = """Run TexGen first and keep its output mod enabled, then run this. Loom moves what it writes to DynDOLOD_Output (or its zip) into the 'Generated - DynDOLOD' mod, which must stay above 'Generated - TexGen' and the mods it covers; DynDOLOD.esp and Occlusion.esp load last. Before running, the masters must be clean (SSEEdit -qac) and the xLODGen terrain resource disabled."""
+
+[[tools]]
+id = "loot"
+name = "LOOT"
+description = "Sorts plugins by the community masterlist and reports dirty plugins and missing masters."
+exe = ["LOOT.exe"]
+homepage = "https://github.com/loot/loot"
+output = "overwrite"
+launcher = true
+# LOOT reads the game from its own settings, not from where it was started,
+# and from the mounted view only. It gets its own data folder, with the game
+# pointing at the view, so the person's own LOOT settings stay as they are.
+needs_mount = true
+args = ["--game=Skyrim Special Edition", "--game-path={game}", "--loot-data-path={data}"]
+
+agent_notes = """Loom writes the profile's load order before LOOT starts, so LOOT sees your mods. LOOT applies its sort to the game's own Plugins.txt, not to Loom's profile; whether that reaches Loom's load order is not verified, so check the Order page after LOOT sorts and before launching. Do not run LOOT while the game is running."""
+
+[[tools.seed]]
+file = "settings.toml"
+content = """
+[[games]]
+folder = 'Skyrim Special Edition'
+gameId = 'Skyrim Special Edition'
+master = 'Skyrim.esm'
+masterlistSource = 'https://raw.githubusercontent.com/loot/skyrimse/v0.29/masterlist.yaml'
+minimumHeaderVersion = 1.7
+name = 'TES V: Skyrim Special Edition'
+path = '{game}'
+local_path = ''
+"""

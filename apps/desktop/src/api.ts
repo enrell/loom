@@ -12,8 +12,13 @@ export interface Candidate { path: string; source: string }
 export interface AvailableGame { id: string; name: string; plugin: string; set_up: boolean; found: Candidate[] }
 export interface Executable { id: string; name: string; path: string; default?: boolean; optional?: boolean }
 export interface Locked { id: string; version: string; source: string; commit?: string; sum: string }
+/** A program the user added to start inside the game's view. */
+export interface Program { id: string; name: string; path: string; args?: string[] }
+/** A tool found on this machine that starts next to the game (LOOT). */
+export interface Launcher { id: string; name: string; path: string }
 export interface Overview {
   id: string; name: string; path: string; profile: string; profiles: string[]; executables: Executable[];
+  programs?: Program[]; launchers?: Launcher[];
   nexus_domain?: string; has_load_order: boolean; launch_mode: string; plugin: Locked;
 }
 export interface ModMeta { version?: string; source?: string; nexus?: { game: string; mod_id: number; file_id?: number }; generated_by?: string; patches?: string; installed: number }
@@ -57,6 +62,9 @@ export const api = {
   availableGames: () => invoke<AvailableGame[]>("available_games"),
   gameAdd: (id: string, path?: string) => invoke("game_add", { id, path: path ?? null }),
   overview: (id: string) => invoke<Overview>("game_overview", { id }),
+  gameSetPath: (id: string, path: string) => invoke("game_set_path", { id, path }),
+  programAdd: (game: string, name: string, path: string, args?: string) => invoke<Program>("program_add", { game, name, path, args: args || null }),
+  programRemove: (game: string, id: string) => invoke("program_remove", { game, id }),
   diskUsage: (game: string) => invoke<DiskUsage>("disk_usage", { game }),
   downloadsClean: (game: string) => invoke<{ removed: number; bytes: number }>("downloads_clean", { game }),
   mods: (game: string) => invoke<ModInfo[]>("mods", { game }),

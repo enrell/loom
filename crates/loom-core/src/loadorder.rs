@@ -205,7 +205,7 @@ impl Game {
         let order = self.load_order()?;
         let mut written = Vec::new();
         let store = self.runtime().store;
-        let plugins_file = expand(&apply_store_folder(self.id(), &spec.plugins_file, store), Some(self.root()))?;
+        let plugins_file = self.expand_path(&apply_store_folder(self.id(), &spec.plugins_file, store))?;
         let lines: String = order
             .iter()
             .filter(|p| !p.implicit)
@@ -222,7 +222,7 @@ impl Game {
             self.apply_timestamps(&order)?;
         }
         if let Some(lo) = &spec.loadorder_file {
-            let path = expand(&apply_store_folder(self.id(), lo, store), Some(self.root()))?;
+            let path = self.expand_path(&apply_store_folder(self.id(), lo, store))?;
             let all = order.iter().fold(String::new(), |mut acc, p| {
                 acc.push_str(&p.name);
                 acc.push_str("\r\n");

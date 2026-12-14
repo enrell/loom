@@ -22,7 +22,7 @@ struct Cli {
     /// Print JSON instead of text (for scripts and agents).
     #[arg(long, global = true)]
     json: bool,
-    /// Library folder (default: LOOM_HOME or %LOCALAPPDATA%\Loom).
+    /// Library folder (default: LOOM_HOME, or %LOCALAPPDATA%\Loom on Windows, ~/.local/share/Loom on Linux).
     #[arg(long, global = true, value_name = "DIR")]
     home: Option<PathBuf>,
     #[command(subcommand)]
@@ -57,7 +57,7 @@ enum Command {
         /// Executable id from the game plugin (see `loom game info`).
         #[arg(long)]
         exe: Option<String>,
-        /// mount (WinFsp) or hook (openvfs injection).
+        /// mount (WinFsp on Windows, FUSE on Linux) or hook (openvfs injection, Windows only).
         #[arg(long)]
         mode: Option<String>,
         /// Stop the game after this many seconds and report its log findings.

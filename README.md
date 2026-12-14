@@ -51,13 +51,28 @@ Adding one is a TOML file: see [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## Requirements
 
-MVP, Windows only for now (openvfs's mount and hook backends are Windows).
+Windows, or Linux with Steam and Proton.
+
+**Windows**
 
 - **WinFsp** for the mount mode: `winget install WinFsp.WinFsp`. Without it, games
   run through openvfs's per-process hook.
 - **7-Zip** for `.7z` and `.rar` archives, which is most of Nexus:
   `winget install 7zip.7zip`. Loom finds it on `PATH` and in the usual install
   folders. `.zip` works out of the box.
+
+**Linux**
+
+- **FUSE** (`fuse3`: `/dev/fuse` and `fusermount3`). The view is a FUSE mount
+  (openvfs-fuse) that ignores case the way Windows does, so mods that spell
+  `Data/Textures` and `data/textures` differently still merge.
+- Windows games installed through **Steam**, started once from Steam so Proton has
+  made the game's prefix. Loom runs the game, and every tool, with the Proton Steam
+  uses for it, inside the Steam Linux Runtime, and writes the load order into the
+  prefix (`steamapps/compatdata/<appid>/pfx`). Steam must be running.
+- **7-Zip** (`7z`) or `bsdtar` for `.7z` and `.rar` archives.
+- The library is `~/.local/share/Loom`. Steam's Play button starts the game
+  without mods; use `loom launch` or the app.
 
 ## Quick start
 
@@ -127,7 +142,7 @@ git clone https://github.com/enrell/openvfs
 git clone https://github.com/enrell/loom
 cd loom
 cargo test --workspace                  # core, CLI, MCP (+ an end-to-end test)
-cd apps/desktop && npm ci && npx tauri build
+cd apps/desktop && bun install && bunx tauri build   # or npm ci && npx tauri build
 ```
 
 ### Installing from source

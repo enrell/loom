@@ -8,8 +8,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use loom_core::launch::{LaunchOptions, Mode};
@@ -28,8 +28,6 @@ const NEXUS_HOME: &str = "https://www.nexusmods.com/games";
 static NEXUS_SHOWN: AtomicBool = AtomicBool::new(false);
 /// Logs the "session refused" line once per refusal, not every minute.
 static NEXUS_WARNED: AtomicBool = AtomicBool::new(false);
-/// One clearance renewal per refusal. Reset when a probe passes again.
-static NEXUS_RENEW_TRIED: AtomicBool = AtomicBool::new(false);
 
 struct App {
     home: PathBuf,
@@ -61,7 +59,11 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static
 
 #[tauri::command]
 async fn library(app: State<'_, App>) -> Res<Value> {
-    let l = loom(&app)?;
+    let home = app.home.clone();
+    blocking(move || library_json(&Loom::open(&home).map_err(s)?)).await
+}
+
+fn library_json(l: &Loom) -> Res<Value> {
     let games: Vec<Value> = l
         .game_ids()
         .map_err(s)?
@@ -89,14 +91,70 @@ async fn game_add(app: State<'_, App>, id: String, path: Option<String>) -> Res<
 
 #[tauri::command]
 async fn game_overview(app: State<'_, App>, id: String) -> Res<Value> {
-    let g = game(&app, &id)?;
-    let spec = g.spec();
-    Ok(json!({
-        "id": g.id(), "name": spec.name, "path": g.root(), "profile": g.active_profile(),
-        "profiles": g.profiles().map_err(s)?, "executables": spec.executables,
-        "nexus_domain": spec.nexus_domain, "has_load_order": g.has_load_order(),
-        "launch_mode": g.launch_mode(None), "plugin": g.plugin.lock,
-    }))
+    let home = app.home.clone();
+    blocking(move || {
+        let g = Loom::open(&home).map_err(s)?.game(&id).map_err(s)?;
+        let spec = g.spec();
+        Ok(json!({
+            "id": g.id(), "name": spec.name, "path": g.root(), "profile": g.active_profile(),
+            "profiles": g.profiles().map_err(s)?, "executables": spec.executables,
+            "nexus_domain": spec.nexus_domain, "has_load_order": g.has_load_order(),
+            "launch_mode": g.launch_mode(None), "plugin": g.plugin.lock,
+            "programs": g.programs(),
+            // Tools found on this machine that start next to the game (LOOT).
+            "launchers": g.tools().map_err(s)?.into_iter().filter(|t| t.launcher && t.found.is_some())
+                .map(|t| json!({ "id": t.id, "name": t.name, "path": t.found })).collect::<Vec<_>>(),
+        }))
+    })
+    .await
+}
+
+/// Points the game at another install folder.
+#[tauri::command]
+async fn game_set_path(app: State<'_, App>, id: String, path: String) -> Res<()> {
+    loom(&app)?.set_game_path(&id, std::path::Path::new(&path)).map_err(s)
+}
+
+/// Adds a program to start inside the game's view.
+#[tauri::command]
+async fn program_add(app: State<'_, App>, game: String, name: String, path: String, args: Option<String>) -> Res<Value> {
+    let mut g = self::game(&app, &game)?;
+    let args = args.as_deref().map(split_args).unwrap_or_default();
+    json(g.add_program(&name, std::path::Path::new(&path), args).map_err(s)?)
+}
+
+#[tauri::command]
+async fn program_remove(app: State<'_, App>, game: String, id: String) -> Res<()> {
+    let mut g = self::game(&app, &game)?;
+    g.remove_program(&id).map_err(s)
+}
+
+/// Splits a command line: spaces separate arguments, double quotes keep
+/// spaces inside one.
+fn split_args(line: &str) -> Vec<String> {
+    let (mut out, mut cur, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    out.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        out.push(cur);
+    }
+    out
 }
 
 // ---------------------------------------------------------------- disk space
@@ -119,7 +177,8 @@ async fn downloads_clean(app: State<'_, App>, game: String) -> Res<Value> {
 
 #[tauri::command]
 async fn mods(app: State<'_, App>, game: String) -> Res<Value> {
-    json(self::game(&app, &game)?.mods().map_err(s)?)
+    let home = app.home.clone();
+    blocking(move || json(Loom::open(&home).map_err(s)?.game(&game).map_err(s)?.mods().map_err(s)?)).await
 }
 
 #[tauri::command]
@@ -149,14 +208,16 @@ async fn mod_remove(app: State<'_, App>, game: String, name: String) -> Res<()> 
 
 #[tauri::command]
 async fn conflicts(app: State<'_, App>, game: String) -> Res<Value> {
-    json(self::game(&app, &game)?.conflicts().map_err(s)?)
+    let home = app.home.clone();
+    blocking(move || json(Loom::open(&home).map_err(s)?.game(&game).map_err(s)?.conflicts().map_err(s)?)).await
 }
 
 // ---------------------------------------------------------------- load order, doctor, profiles
 
 #[tauri::command]
 async fn load_order(app: State<'_, App>, game: String) -> Res<Value> {
-    json(self::game(&app, &game)?.load_order().map_err(s)?)
+    let home = app.home.clone();
+    blocking(move || json(Loom::open(&home).map_err(s)?.game(&game).map_err(s)?.load_order().map_err(s)?)).await
 }
 
 #[tauri::command]
@@ -199,22 +260,33 @@ async fn overwrite_to_mod(app: State<'_, App>, game: String, name: String) -> Re
 
 /// Starts the game on a worker thread; `launch-finished` carries the report.
 #[tauri::command]
-async fn launch(app: State<'_, App>, handle: AppHandle, game: String, exe: Option<String>, mode: Option<String>) -> Res<()> {
+async fn launch(
+    app: State<'_, App>,
+    handle: AppHandle,
+    game: String,
+    exe: Option<String>,
+    mode: Option<String>,
+) -> Res<()> {
     let g = self::game(&app, &game)?;
     let mode = mode.map(|m| m.parse::<Mode>()).transpose().map_err(s)?;
     std::thread::spawn(move || {
         let r = g.launch(&LaunchOptions { exe, mode, ..LaunchOptions::default() });
-        let _ = handle.emit_to("ui", "launch-finished", match r {
-            Ok(rep) => json!({ "game": game, "report": rep }),
-            Err(e) => json!({ "game": game, "error": e.to_string() }),
-        });
+        let _ = handle.emit_to(
+            "ui",
+            "launch-finished",
+            match r {
+                Ok(rep) => json!({ "game": game, "report": rep }),
+                Err(e) => json!({ "game": game, "error": e.to_string() }),
+            },
+        );
     });
     Ok(())
 }
 
 #[tauri::command]
 async fn tools(app: State<'_, App>, game: String) -> Res<Value> {
-    json(self::game(&app, &game)?.tools().map_err(s)?)
+    let home = app.home.clone();
+    blocking(move || json(Loom::open(&home).map_err(s)?.game(&game).map_err(s)?.tools().map_err(s)?)).await
 }
 
 #[tauri::command]
@@ -222,10 +294,14 @@ async fn tool_run(app: State<'_, App>, handle: AppHandle, game: String, tool: St
     let g = self::game(&app, &game)?;
     std::thread::spawn(move || {
         let r = g.run_tool(&tool, &[], None);
-        let _ = handle.emit_to("ui", "tool-finished", match r {
-            Ok(rep) => json!({ "game": game, "report": rep }),
-            Err(e) => json!({ "game": game, "tool": tool, "error": e.to_string() }),
-        });
+        let _ = handle.emit_to(
+            "ui",
+            "tool-finished",
+            match r {
+                Ok(rep) => json!({ "game": game, "report": rep }),
+                Err(e) => json!({ "game": game, "tool": tool, "error": e.to_string() }),
+            },
+        );
     });
     Ok(())
 }
@@ -234,12 +310,16 @@ async fn tool_run(app: State<'_, App>, handle: AppHandle, game: String, tool: St
 
 #[tauri::command]
 async fn plugins(app: State<'_, App>) -> Res<Value> {
-    let list = loom(&app)?.plugins.list().map_err(s)?;
-    Ok(Value::Array(
-        list.iter()
-            .map(|p| json!({ "lock": p.lock, "name": p.manifest.plugin.name, "game": p.manifest.game.as_ref().map(|g| &g.id), "tools": p.manifest.tools.len() }))
-            .collect(),
-    ))
+    let home = app.home.clone();
+    blocking(move || {
+        let list = Loom::open(&home).map_err(s)?.plugins.list().map_err(s)?;
+        Ok(Value::Array(
+            list.iter()
+                .map(|p| json!({ "lock": p.lock, "name": p.manifest.plugin.name, "game": p.manifest.game.as_ref().map(|g| &g.id), "tools": p.manifest.tools.len() }))
+                .collect(),
+        ))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -377,9 +457,7 @@ async fn agents_remove(id: String, location: Option<String>) -> Res<()> {
 
 #[tauri::command]
 async fn agents_export_skill(dir: String) -> Res<String> {
-    loom_core::agents::export_skill(std::path::Path::new(&dir), false)
-        .map(|p| p.display().to_string())
-        .map_err(s)
+    loom_core::agents::export_skill(std::path::Path::new(&dir), false).map(|p| p.display().to_string()).map_err(s)
 }
 
 #[tauri::command]
@@ -406,10 +484,14 @@ async fn nxm_download(app: State<'_, App>, handle: AppHandle, url: String) -> Re
                 let _ = h.emit_to("ui", "download-progress", json!({ "url": u, "done": done, "total": total }));
             }
         });
-        let _ = handle.emit_to("ui", "download-finished", match r {
-            Ok(d) => json!({ "url": url, "result": d }),
-            Err(e) => json!({ "url": url, "error": e.to_string() }),
-        });
+        let _ = handle.emit_to(
+            "ui",
+            "download-finished",
+            match r {
+                Ok(d) => json!({ "url": url, "result": d }),
+                Err(e) => json!({ "url": url, "error": e.to_string() }),
+            },
+        );
     });
     Ok(())
 }
@@ -451,7 +533,13 @@ async fn nexus_mod(app: State<'_, App>, game: String, mod_id: u64) -> Res<Value>
 /// Downloads and installs a mod page URL (or nxm:// link) on a worker thread,
 /// reporting progress under `key` like `nxm_download`.
 #[tauri::command]
-async fn nexus_url_download(app: State<'_, App>, handle: AppHandle, key: String, url: String, file_id: Option<u64>) -> Res<()> {
+async fn nexus_url_download(
+    app: State<'_, App>,
+    handle: AppHandle,
+    key: String,
+    url: String,
+    file_id: Option<u64>,
+) -> Res<()> {
     let l = loom(&app)?;
     std::thread::spawn(move || {
         let mut last = 0u64;
@@ -463,10 +551,14 @@ async fn nexus_url_download(app: State<'_, App>, handle: AppHandle, key: String,
                 let _ = h.emit_to("ui", "download-progress", json!({ "url": k, "done": done, "total": total }));
             }
         });
-        let _ = handle.emit_to("ui", "download-finished", match r {
-            Ok(d) => json!({ "url": key, "result": d }),
-            Err(e) => json!({ "url": key, "error": e.to_string() }),
-        });
+        let _ = handle.emit_to(
+            "ui",
+            "download-finished",
+            match r {
+                Ok(d) => json!({ "url": key, "result": d }),
+                Err(e) => json!({ "url": key, "error": e.to_string() }),
+            },
+        );
     });
     Ok(())
 }
@@ -483,6 +575,7 @@ fn take_nxm(app: State<'_, App>) -> Vec<String> {
 }
 
 /// Makes Loom this user's `nxm://` handler (HKCU, no admin).
+#[cfg(windows)]
 #[tauri::command]
 fn register_nxm() -> Res<String> {
     let exe = std::env::current_exe().map_err(s)?.display().to_string();
@@ -495,6 +588,42 @@ fn register_nxm() -> Res<String> {
     reg(&["add", base, "/v", "URL Protocol", "/d", "", "/f"])?;
     reg(&["add", &format!(r"{base}\shell\open\command"), "/ve", "/d", &format!("\"{exe}\" \"%1\""), "/f"])?;
     Ok(format!("Loom ({exe}) now opens nxm:// links."))
+}
+
+/// Makes Loom this user's `nxm://` handler: a launcher entry that takes the
+/// link (the one `scripts/install.sh` writes, or a new one), set as the
+/// default for `x-scheme-handler/nxm` with `xdg-mime`. No root needed.
+#[cfg(not(windows))]
+#[tauri::command]
+fn register_nxm() -> Res<String> {
+    const ID: &str = "dev.loom.app.desktop";
+    let exe = std::env::current_exe().map_err(s)?;
+    let apps = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
+        .ok_or("HOME is not set")?
+        .join("applications");
+    let entry = apps.join(ID);
+    let current = std::fs::read_to_string(&entry).unwrap_or_default();
+    if !current.contains("x-scheme-handler/nxm") {
+        std::fs::create_dir_all(&apps).map_err(s)?;
+        let text = format!(
+            "[Desktop Entry]\nType=Application\nName=Loom\nGenericName=Mod Manager\n\
+             Exec=\"{}\" %u\nIcon=dev.loom.app\nTerminal=false\nCategories=Game;Utility;\n\
+             MimeType=x-scheme-handler/nxm;\nStartupWMClass=loom-desktop\n",
+            exe.display()
+        );
+        std::fs::write(&entry, text).map_err(s)?;
+        let _ = std::process::Command::new("update-desktop-database").arg(&apps).output();
+    }
+    let out = std::process::Command::new("xdg-mime")
+        .args(["default", ID, "x-scheme-handler/nxm"])
+        .output()
+        .map_err(|e| format!("xdg-mime could not run ({e}); install xdg-utils"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    Ok(format!("Loom ({}) now opens nxm:// links.", exe.display()))
 }
 
 fn nxm_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -647,40 +776,19 @@ async fn nexus_session_refresh(app: State<'_, App>) -> Res<Value> {
     .await
 }
 
-/// Probes the saved session once a minute. A refusal opens a guest window
-/// once and asks Cloudflare for a new clearance with the saved account.
-/// The sign-in form is not shown here. Skipped while the Nexus page is showing.
+/// Probes the saved session once a minute and logs when Cloudflare refuses it.
+/// It never opens a browser: renewing is up to the user (Settings) or to a
+/// download that needs it. Skipped while the Nexus page is showing.
 async fn warm_tick(home: &std::path::Path) {
     if NEXUS_SHOWN.load(Ordering::Relaxed) {
         return;
     }
     let probe_home = home.to_owned();
-    let warm = blocking(move || Ok(Loom::open(&probe_home).map(|l| l.nexus_probe()).unwrap_or(false)))
-        .await
-        .unwrap_or(false);
+    let warm =
+        blocking(move || Ok(Loom::open(&probe_home).map(|l| l.nexus_probe()).unwrap_or(false))).await.unwrap_or(false);
     if warm {
         NEXUS_WARNED.store(false, Ordering::Relaxed);
-        NEXUS_RENEW_TRIED.store(false, Ordering::Relaxed);
         return;
-    }
-    if !NEXUS_RENEW_TRIED.swap(true, Ordering::Relaxed) {
-        let renew_home = home.to_owned();
-        let renewed = blocking(move || {
-            let loom = Loom::open(&renew_home).map_err(s)?;
-            let opts = loom_core::nexus::login::Options {
-                timeout: Duration::from_secs(90),
-                ..loom_core::nexus::login::Options::default()
-            };
-            loom.nexus_renew(&opts).map(|done| done.live).map_err(s)
-        })
-        .await
-        .unwrap_or(false);
-        if renewed {
-            eprintln!("nexus-warm: Cloudflare clearance refreshed");
-            NEXUS_WARNED.store(false, Ordering::Relaxed);
-            NEXUS_RENEW_TRIED.store(false, Ordering::Relaxed);
-            return;
-        }
     }
     if !NEXUS_WARNED.swap(true, Ordering::Relaxed) {
         eprintln!("nexus-warm: Cloudflare is refusing the saved session; sign in again in Settings");
@@ -709,6 +817,12 @@ fn main() {
         };
         std::process::exit(code);
     }
+    // A panic in the app leaves no trace on Windows (no console), so it goes to the library's log.
+    let panic_home = home.clone();
+    std::panic::set_hook(Box::new(move |info| {
+        let trace = std::backtrace::Backtrace::force_capture();
+        loom_core::runlog::append(&panic_home.join("logs"), "desktop", &format!("panic: {info}\n{trace}"));
+    }));
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             for url in nxm_args(argv) {
@@ -739,19 +853,21 @@ fn main() {
             let window = builder.build()?;
             let size = window.inner_size()?.to_logical::<f64>(window.scale_factor()?);
             window.add_child(
-                WebviewBuilder::new("ui", WebviewUrl::App("index.html".into())).auto_resize().focused(test_pos.is_none()),
+                WebviewBuilder::new("ui", WebviewUrl::App("index.html".into()))
+                    .auto_resize()
+                    .focused(test_pos.is_none()),
                 LogicalPosition::new(0.0, 0.0),
                 size,
             )?;
-            // Keeps the captured Nexus session warm while the app is open, so
-            // agent- and CLI-driven downloads never need a manual re-capture.
+            // Watches the captured Nexus session while the app is open.
             let warm_home = app.state::<App>().home.clone();
             if Loom::open(&warm_home).map(|l| l.config.nexus_cookies.is_some()).unwrap_or(false) {
                 tauri::async_runtime::spawn(async move {
                     let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_secs(30))).await;
                     loop {
                         warm_tick(&warm_home).await;
-                        let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_secs(60))).await;
+                        let _ =
+                            tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_secs(60))).await;
                     }
                 });
             }
@@ -762,6 +878,9 @@ fn main() {
             available_games,
             game_add,
             game_overview,
+            game_set_path,
+            program_add,
+            program_remove,
             disk_usage,
             downloads_clean,
             mods,

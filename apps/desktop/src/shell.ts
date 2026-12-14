@@ -3,6 +3,7 @@
 import { api } from "./api";
 import { attempt, esc, initials, menu, modal, toast, type MenuEntry } from "./dom";
 import { icon, type IconName } from "./icons";
+import { openPrograms } from "./programs";
 import { addGamePage } from "./pages/addgame";
 import { downloadsPage } from "./pages/downloads";
 import { modsPage } from "./pages/mods";
@@ -90,19 +91,53 @@ async function newProfile(): Promise<void> {
   if ((await attempt(() => api.profileCreate(state.game!, v.name, v.from || undefined))) !== undefined) await switchProfile(v.name);
 }
 
-export async function refreshSidebar(): Promise<void> {
-  state.library = await api.library();
-  if (state.game) {
-    const [overview, problems, mods] = await Promise.all([
-      api.overview(state.game).catch(() => null),
-      api.doctor(state.game).catch(() => []),
-      api.mods(state.game).catch(() => []),
-    ]);
-    state.overview = overview;
-    state.mods = mods;
-    state.errors = problems.filter((p) => p.severity === "error").length;
-    state.warnings = problems.filter((p) => p.severity === "warning").length;
+/**
+ * Reloads the library, the game overview, its mods and the doctor's counts,
+ * then redraws the frame. The doctor walks every mod, so calls that arrive
+ * while one is running share a single follow-up instead of piling up.
+ */
+let refreshing: Promise<void> | null = null;
+let refreshAgain = false;
+export function refreshSidebar(): Promise<void> {
+  if (refreshing) {
+    refreshAgain = true;
+    return refreshing;
   }
+  refreshing = (async () => {
+    try {
+      do {
+        refreshAgain = false;
+        await loadSidebar();
+      } while (refreshAgain);
+    } finally {
+      refreshing = null;
+    }
+  })();
+  return refreshing;
+}
+
+async function loadSidebar(): Promise<void> {
+  const game = state.game;
+  const [library, overview, mods] = await Promise.all([
+    api.library(),
+    game ? api.overview(game).catch(() => null) : null,
+    game ? api.mods(game).catch(() => []) : [],
+  ]);
+  if (game !== state.game) return;
+  state.library = library;
+  state.overview = overview;
+  state.mods = mods;
+  renderFrame();
+  if (!game) return;
+  // The problem counts come last: the doctor is the slow part.
+  const problems = await api.doctor(game).catch(() => []);
+  if (game !== state.game) return;
+  state.errors = problems.filter((p) => p.severity === "error").length;
+  state.warnings = problems.filter((p) => p.severity === "warning").length;
+  renderNav();
+}
+
+function renderFrame(): void {
   renderSwitcher();
   renderNav();
   renderTopbar();
@@ -143,32 +178,53 @@ export function renderNav(): void {
   document.querySelectorAll<HTMLElement>(".side-foot .nav-item").forEach((b) => b.classList.toggle("active", b.dataset.page === state.page));
 }
 
+interface Start { key: string; name: string; hint: string; kind: "game" | "tool" | "program"; id: string }
+
+const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
+
 function renderTopbar(): void {
   const bar = document.getElementById("topbar")!;
   const page = PAGE(state.page);
   const o = state.overview;
-  const exes = o?.executables ?? [];
-  const chosen = o ? (exes.find((e) => e.id === localStorage.getItem(exeKey(o.id))) ?? exes.find((e) => e.default) ?? exes[0]) : undefined;
+  const starts: Start[] = o ? [
+    ...o.executables.map((e): Start => ({ key: e.id, name: e.name, hint: fileName(e.path), kind: "game", id: e.id })),
+    ...(o.launchers ?? []).map((t): Start => ({ key: `tool:${t.id}`, name: t.name, hint: fileName(t.path), kind: "tool", id: t.id })),
+    ...(o.programs ?? []).map((p): Start => ({ key: `prog:${p.id}`, name: p.name, hint: fileName(p.path), kind: "program", id: p.id })),
+  ] : [];
+  const chosen = o ? (starts.find((x) => x.key === localStorage.getItem(exeKey(o.id)))
+    ?? starts.find((x) => o.executables.find((e) => e.id === x.id)?.default && x.kind === "game") ?? starts[0]) : undefined;
   const sub = page.subtitle?.() ?? "";
+  const verb = chosen?.kind === "game" ? "Play" : "Run";
   bar.innerHTML = `
     <h1>${esc(page.title())}</h1>
     ${sub ? `<span class="sub">${esc(sub)}</span>` : ""}
     <span class="spacer"></span>
     ${o && chosen ? `
       <div class="split-btn">
-        <button class="btn primary${state.running ? " busy" : ""}" id="launch" title="Start ${esc(chosen.name)} with profile ${esc(o.profile)}">${state.running ? icon("loader") : icon("play", "sm")}${state.running ? `${esc(state.running)} is running` : `Play ${esc(exes.length > 1 ? chosen.name : "")}`.trim()}</button>
-        ${exes.length > 1 ? `<button class="btn primary" id="exe" title="Choose what to start" aria-haspopup="menu">${icon("chevron-down", "sm")}</button>` : ""}
+        <button class="btn primary${state.running ? " busy" : ""}" id="launch" title="Start ${esc(chosen.name)} with profile ${esc(o.profile)}">${state.running ? icon("loader") : icon("play", "sm")}${state.running ? `${esc(state.running)} is running` : `${verb} ${starts.length > 1 ? esc(chosen.name) : ""}`.trim()}</button>
+        <button class="btn primary" id="exe" title="Choose what to start" aria-haspopup="menu">${icon("chevron-down", "sm")}</button>
       </div>` : ""}`;
   bar.querySelector("#exe")?.addEventListener("click", (e) => {
-    menu(e.currentTarget as HTMLElement, [{ head: "Start" }, ...exes.map((x) => ({
-      label: x.name, hint: x.path.split(/[\\/]/).pop(), checked: x.id === chosen?.id,
-      run: () => { localStorage.setItem(exeKey(o!.id), x.id); renderTopbar(); },
-    }))], "right");
+    const entry = (x: Start) => ({
+      label: x.name, hint: x.hint, checked: x.key === chosen?.key,
+      run: () => { localStorage.setItem(exeKey(o!.id), x.key); renderTopbar(); },
+    });
+    const group = (head: string, kind: Start["kind"]) => {
+      const list = starts.filter((x) => x.kind === kind);
+      return list.length ? ["sep" as const, { head }, ...list.map(entry)] : [];
+    };
+    menu(e.currentTarget as HTMLElement, [
+      { head: "Start" }, ...starts.filter((x) => x.kind === "game").map(entry),
+      ...group("Tools", "tool"), ...group("Your programs", "program"),
+      "sep", { label: "Game folder and programs…", icon: "settings", run: openPrograms },
+    ], "right");
   });
   bar.querySelector("#launch")?.addEventListener("click", async () => {
-    if ((await attempt(() => api.launch(state.game!, chosen?.id))) !== undefined) {
-      setRunning(chosen?.name ?? o!.name);
-      toast(`Starting ${chosen?.name ?? o!.name} with profile ${o!.profile}`);
+    if (!chosen) return;
+    const run = chosen.kind === "tool" ? () => api.toolRun(state.game!, chosen.id) : () => api.launch(state.game!, chosen.id);
+    if ((await attempt(run)) !== undefined) {
+      setRunning(chosen.name);
+      toast(`Starting ${chosen.name} with profile ${o!.profile}`);
     }
   });
 }
@@ -203,16 +259,28 @@ export async function renderPage(): Promise<void> {
   }
 }
 
+/**
+ * Shows a page right away. The sidebar counts reload in the background so
+ * changes made from the CLI or by an agent still show up.
+ */
 export async function go(page: PageId): Promise<void> {
   if (state.page !== page) PAGE(state.page).leave?.();
   state.page = page;
-  await refreshSidebar();
+  renderFrame();
+  refreshSidebar();
   await renderPage();
 }
 
 export async function selectGame(id: string): Promise<void> {
+  const changed = state.game !== id;
   state.game = id;
   try { localStorage.setItem(LAST_GAME, id); } catch { /* storage unavailable */ }
+  // Another game's overview and mods must not show under this one.
+  if (changed) {
+    state.overview = null;
+    state.mods = [];
+    state.errors = state.warnings = 0;
+  }
   const page = PAGE(state.page).needsGame || state.page === "add-game" ? "mods" : state.page;
   await go(page);
 }

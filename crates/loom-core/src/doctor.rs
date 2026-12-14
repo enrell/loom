@@ -39,7 +39,62 @@ fn p(
     Problem { severity, code, message: message.into(), subject: subject.into(), fix }
 }
 
+/// The folders on the way to `path` that have a sibling with the same name in
+/// another case (`share/Loom` next to `share/loom`), as `(folder, sibling)`.
+fn case_twins(path: &std::path::Path) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
+    let mut out = Vec::new();
+    for dir in path.ancestors() {
+        let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else { continue };
+        let Ok(entries) = std::fs::read_dir(parent) else { continue };
+        let name = name.to_string_lossy();
+        for e in entries.flatten() {
+            let other = e.file_name().to_string_lossy().into_owned();
+            if other != name && other.to_lowercase() == name.to_lowercase() {
+                out.push((dir.to_path_buf(), e.path()));
+            }
+        }
+    }
+    out.reverse();
+    out
+}
+
 impl Game {
+    /// Linux: can this Windows game run under Proton from Loom?
+    fn check_proton(&self, out: &mut Vec<Problem>) {
+        let Some(exe) = self.spec().executables.iter().find(|e| e.default) else { return };
+        if !crate::proton::is_windows_program(std::path::Path::new(&exe.path)) {
+            return;
+        }
+        let Some(compat) = self.compat() else {
+            out.push(p(
+                Severity::Error,
+                "no-proton-prefix",
+                self.root().display().to_string(),
+                "this is a Windows game, and it isn't in a Steam library, so Loom can't find its Proton prefix",
+                Some(format!("set `prefix` and `proton` in {}", self.library_dir().join("instance.toml").display())),
+            ));
+            return;
+        };
+        if compat.proton.is_none() {
+            out.push(p(
+                Severity::Error,
+                "no-proton",
+                format!("Steam app {}", compat.app_id),
+                "no Proton is installed for this game",
+                Some("pick one in Steam: the game's Properties → Compatibility".into()),
+            ));
+        }
+        if !compat.prefix_ready() {
+            out.push(p(
+                Severity::Warning,
+                "proton-prefix-missing",
+                compat.prefix().display().to_string(),
+                "the game's Proton prefix doesn't exist yet; the load order and logs live there",
+                Some("start the game once from Steam, then quit".into()),
+            ));
+        }
+    }
+
     /// Runs every check. Errors first.
     pub fn doctor(&self) -> Vec<Problem> {
         let mut out = Vec::new();
@@ -66,16 +121,44 @@ impl Game {
                 Some(format!("loom plugin add {}", self.plugin.lock.source.trim_start_matches("path:"))),
             ));
         }
-        let vfs_ok = crate::launch::mount_available()
-            || crate::launch::openvfs_binaries(self.loom.config.openvfs_dir.as_deref()).is_ok();
-        if !vfs_ok {
-            out.push(p(
-                Severity::Error,
-                "no-vfs",
-                "openvfs",
-                "games can't be started: neither WinFsp nor the openvfs hook binaries are available",
-                Some("winget install WinFsp.WinFsp".into()),
-            ));
+        if crate::library::native_linux() {
+            if !crate::launch::mount_available() {
+                out.push(p(
+                    Severity::Error,
+                    "no-vfs",
+                    "openvfs",
+                    "games can't be started: FUSE is not available (no /dev/fuse or fusermount3)",
+                    Some("sudo pacman -S fuse3   # or your distribution's fuse3 package".into()),
+                ));
+            }
+            self.check_proton(&mut out);
+            for (path, twin) in case_twins(&self.mountpoint()) {
+                out.push(p(
+                    Severity::Error,
+                    "case-twin",
+                    path.display().to_string(),
+                    format!(
+                        "{} and {} differ only in case: Windows programs (the game under Proton) see them as one \
+                         folder, and one that lowercases its paths opens the wrong one (Community Shaders then \
+                         fails to compile every shader)",
+                        path.display(),
+                        twin.display()
+                    ),
+                    Some(format!("rename or remove {}", twin.display())),
+                ));
+            }
+        } else {
+            let vfs_ok = crate::launch::mount_available()
+                || crate::launch::openvfs_binaries(self.loom.config.openvfs_dir.as_deref()).is_ok();
+            if !vfs_ok {
+                out.push(p(
+                    Severity::Error,
+                    "no-vfs",
+                    "openvfs",
+                    "games can't be started: neither WinFsp nor the openvfs hook binaries are available",
+                    Some("winget install WinFsp.WinFsp".into()),
+                ));
+            }
         }
 
         match self.profile() {
@@ -91,7 +174,7 @@ impl Game {
                             format!("mod {:?} is in the profile but its folder is gone", m.name),
                             Some(format!("loom mod remove {id} \"{}\"", m.name)),
                         ));
-                    } else if m.enabled && crate::fsx::walk_files(&dir).map_or(true, |f| f.is_empty()) {
+                    } else if m.enabled && !crate::fsx::has_files(&dir) {
                         out.push(p(
                             Severity::Warning,
                             "mod-empty",
@@ -120,6 +203,7 @@ impl Game {
         }
         let providers = self.file_providers().unwrap_or_default();
         self.check_native_plugins(&id, &providers, &mut out);
+        self.check_shader_features(&id, &providers, &mut out);
         let conflicts = crate::mods::conflicts_in(providers);
         if !conflicts.is_empty() {
             out.push(p(
@@ -231,6 +315,45 @@ impl Game {
         }
     }
 
+    /// Community Shaders add-ons that overwrite the same feature of a newer
+    /// install: the old `Shaders/Features/<name>.ini` (and the shader files
+    /// beside it) win over the core's, so the feature runs on stale shaders
+    /// and the game recompiles its shader cache for nothing.
+    fn check_shader_features(
+        &self,
+        id: &str,
+        providers: &std::collections::BTreeMap<String, (String, Vec<String>)>,
+        out: &mut Vec<Problem>,
+    ) {
+        for (path, mods) in providers.values().filter(|(path, mods)| {
+            mods.len() > 1
+                && path.to_ascii_lowercase().contains("shaders/features/")
+                && std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("ini"))
+        }) {
+            let version = |m: &str| feature_version(&crate::paths::join_rel(&self.mods_dir().join(m), path));
+            let Some(winner) = version(&mods[0]) else { continue };
+            let Some((newer, newer_version)) =
+                mods[1..].iter().find_map(|m| version(m).filter(|v| *v > winner).map(|v| (m, v)))
+            else {
+                continue;
+            };
+            out.push(p(
+                Severity::Warning,
+                "stale-shader-feature",
+                path,
+                format!(
+                    "{path} is version {} in {:?} (used) but {} in {newer:?} (ignored): the older add-on \
+                     overrides the newer one's shaders. Disable {:?} if {newer:?} already includes this feature",
+                    fmt_version(&winner),
+                    mods[0],
+                    fmt_version(&newer_version),
+                    mods[0],
+                ),
+                Some(format!("loom mod disable {id} \"{}\"", mods[0])),
+            ));
+        }
+    }
+
     /// The script extender's packed version. The loader (`skse64_loader.exe`)
     /// carries no useful version; the extender's own DLL for this game version
     /// (`skse64_1_6_1179.dll`) does. `None` when neither says.
@@ -289,6 +412,17 @@ impl Game {
             ));
         }
     }
+}
+
+/// `Version = 2-0-3` of a Community Shaders feature `.ini`, as numbers.
+fn feature_version(file: &std::path::Path) -> Option<Vec<u32>> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let line = text.lines().find_map(|l| l.trim().strip_prefix("Version"))?;
+    line.trim_start().strip_prefix('=')?.trim().split('-').map(|n| n.trim().parse().ok()).collect()
+}
+
+fn fmt_version(v: &[u32]) -> String {
+    v.iter().map(u32::to_string).collect::<Vec<_>>().join(".")
 }
 
 /// Whether two files differ (by size, then by content).
@@ -385,6 +519,20 @@ mod tests {
     }
 
     #[test]
+    fn an_old_shader_feature_over_a_newer_one_is_flagged() {
+        let w = world();
+        install(&w, "Core", &[("Data/Shaders/Features/GrassLighting.ini", b"[Info]\nVersion = 2-0-3\n")]);
+        install(&w, "Addon", &[("Data/Shaders/Features/GrassLighting.ini", b"[Info]\nVersion = 2-0-0\n")]);
+        let c = problems(&w, "stale-shader-feature");
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert!(c[0].message.contains("2.0.0") && c[0].message.contains("2.0.3"), "{}", c[0].message);
+        assert!(c[0].fix.as_deref().is_some_and(|f| f.contains("\"Addon\"")), "{:?}", c[0].fix);
+        // The newer one on top is fine.
+        install(&w, "Newer", &[("Data/Shaders/Features/GrassLighting.ini", b"[Info]\nVersion = 2-1-0\n")]);
+        assert!(problems(&w, "stale-shader-feature").is_empty());
+    }
+
+    #[test]
     fn an_unknown_game_version_does_not_invent_errors() {
         let w = crate::testutil::world_at(None);
         install(&w, "Loader", &[("skse64_loader.exe", &loader(6))]);
@@ -413,5 +561,32 @@ mod tests {
         install(&w, "SKSE", &[("skse64_loader.exe", &fake_pe(None, None)), ("skse64_1_5_97.dll", &loader(9))]);
         install(&w, "NeedsNew", &[("SKSE/Plugins/new.dll", &needs_new_extender())]);
         assert!(problems(&w, "native-plugin-incompatible").is_empty());
+    }
+
+    #[test]
+    fn folders_that_differ_only_in_case_are_found() {
+        let t = tempfile::tempdir().unwrap();
+        let view = t.path().join("share").join("Loom").join("games").join("x").join("view");
+        std::fs::create_dir_all(&view).unwrap();
+        assert_eq!(super::case_twins(&view), Vec::new());
+        std::fs::create_dir_all(t.path().join("share").join("loom")).unwrap();
+        let twins = super::case_twins(&view);
+        assert_eq!(twins.len(), 1, "{twins:?}");
+        assert!(twins[0].0.ends_with("share/Loom") && twins[0].1.ends_with("share/loom"));
+    }
+
+    #[test]
+    fn a_mod_can_provide_the_game_executable() {
+        use crate::runtime::Version;
+        let w = world();
+        std::fs::write(w.game.root().join("SkyrimSE.exe"), fake_pe(Some(((1 << 16) | 6, 1179 << 16)), None)).unwrap();
+        assert_eq!(w.game.runtime().version, Some(Version::new(1, 6, 1179)));
+        // A downgrade kept out of the game folder: the view runs this build.
+        install(
+            &w,
+            "Downgrade",
+            &[("SkyrimSE.exe", &fake_pe(Some(((1 << 16) | 6, 1170 << 16)), None)), ("skse64_loader.exe", b"x")],
+        );
+        assert_eq!(w.game.runtime().version, Some(Version::new(1, 6, 1170)));
     }
 }

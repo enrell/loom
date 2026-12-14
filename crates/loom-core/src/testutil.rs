@@ -43,6 +43,12 @@ star_prefix = true
 implicit = ["Skyrim.esm"]
 light_extension = "esl"
 header = "tes4"
+
+[[tools]]
+id = "dyndolod"
+name = "DynDOLOD"
+exe = ["DynDOLODx64.exe"]
+outside_game = true
 "#;
 
 pub(crate) struct World {
