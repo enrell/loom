@@ -563,6 +563,8 @@ mod tests {
         assert!(problems(&w, "native-plugin-incompatible").is_empty());
     }
 
+    // Needs a case-sensitive filesystem to create the twin folders at all.
+    #[cfg(target_os = "linux")]
     #[test]
     fn folders_that_differ_only_in_case_are_found() {
         let t = tempfile::tempdir().unwrap();
