@@ -24,6 +24,11 @@ Always this loop:
      the higher one is used. Usually the lower mod ships an old copy of a
      library another mod needs (a framework bundled inside a bigger mod). Keep
      the newer one on top (`loom_mod_move`) or remove the stale copy.
+   - `stale-shader-feature`: an old Community Shaders add-on (Grass Lighting,
+     Screen Space Shadows, ...) sits above a newer install of the same feature
+     and overrides its shaders. Disable the add-on (`loom_mod_set_enabled`) when
+     the core mod already includes the feature. This also rebuilds the shader
+     cache, which takes many minutes once.
    - `native-loader-missing`: script extender plugins are installed but the
      extender itself is not. Install it (it lands at the game root of the view).
 3. `loom_doctor` again, until no `error` remains. Explain what you changed.
@@ -47,6 +52,8 @@ run with the lines that look like problems (`logs[].findings`): plugins
 disabled as incompatible, errors, missing files. A plugin named there is the
 mod to fix. Start through the script extender's executable, or its plugins
 never load (`references/tools.md`).
+
+If the game crashes instead, read `references/crashes.md`.
 
 ## When the doctor is clean but the game misbehaves
 

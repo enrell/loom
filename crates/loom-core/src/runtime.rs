@@ -103,9 +103,16 @@ pub fn detect_store(root: &Path) -> Option<Store> {
 }
 
 impl Game {
-    /// The version of the game's default executable and its store.
+    /// The version of the game's default executable and its store. The
+    /// executable is the one the game runs in the view: an enabled mod can
+    /// provide another build of it (a downgrade kept out of the game folder).
     pub fn runtime(&self) -> RuntimeInfo {
-        let exe = self.spec().executables.iter().find(|e| e.default).map(|e| join_rel(self.root(), &e.path));
+        let exe = self
+            .spec()
+            .executables
+            .iter()
+            .find(|e| e.default)
+            .map(|e| self.provider_of(&e.path).unwrap_or_else(|| join_rel(self.root(), &e.path)));
         RuntimeInfo { version: exe.and_then(|p| crate::pe::file_version(&p)), store: detect_store(self.root()) }
     }
 }
@@ -148,6 +155,9 @@ struct Mention {
     to: Option<Version>,
     /// `1.6.1130+`, "1.6.629 and later".
     open_ended: bool,
+    /// The text caps the game version instead: "prior to 1.6.629" (`Some(false)`,
+    /// that build excluded) or "1.5.97 and earlier" (`Some(true)`, included).
+    upto: Option<bool>,
     /// `1.6.x`: every build of that series, not one build.
     series: bool,
 }
@@ -217,15 +227,47 @@ fn mentions(text: &str, rt: Version) -> Vec<Mention> {
     let mut i = 0;
     while i < chars.len() {
         if let Some((from, end, series)) = version_at(&chars, i) {
-            let mut mention = Mention { from, to: None, open_ended: false, series };
+            let mut mention = Mention { from, to: None, open_ended: false, upto: None, series };
             let mut next = end;
             if !series {
                 let tail: String = lower[end..(end + 14).min(lower.len())].iter().collect();
                 let tail = tail.trim_start();
-                if tail.starts_with('+')
-                    || ["and later", "or later", "and newer", "or newer", "and above", "or above", "and up"]
-                        .iter()
-                        .any(|p| tail.starts_with(p))
+                let head: String = lower[i.saturating_sub(14)..i].iter().collect();
+                let head = head.trim_end();
+                if ["prior to", "before", "pre-", "pre", "older than", "earlier than", "lower than", "below", "<"]
+                    .iter()
+                    .any(|p| head.ends_with(p) && !head[..head.len() - p.len()].ends_with(char::is_alphanumeric))
+                {
+                    mention.upto = Some(false);
+                } else if ["up to", "until", "through", "<="].iter().any(|p| head.ends_with(p))
+                    || [
+                        "and earlier",
+                        "or earlier",
+                        "and older",
+                        "or older",
+                        "and below",
+                        "or below",
+                        "and lower",
+                        "or lower",
+                    ]
+                    .iter()
+                    .any(|p| tail.starts_with(p))
+                {
+                    mention.upto = Some(true);
+                } else if tail.starts_with('+')
+                    || [
+                        "and later",
+                        "or later",
+                        "and newer",
+                        "or newer",
+                        "and higher",
+                        "or higher",
+                        "and above",
+                        "or above",
+                        "and up",
+                    ]
+                    .iter()
+                    .any(|p| tail.starts_with(p))
                 {
                     mention.open_ended = true;
                 } else {
@@ -266,6 +308,7 @@ fn mentions(text: &str, rt: Version) -> Vec<Mention> {
                         from: Version::new(rt.major, rt.minor, build),
                         to: None,
                         open_ended: false,
+                        upto: None,
                         series: false,
                     });
                 }
@@ -310,6 +353,15 @@ fn score_mention(m: &Mention, rt: Version) -> (i32, String) {
             (-100, format!("only for {}-{to}", m.from))
         };
     }
+    if let Some(inclusive) = m.upto {
+        let fits = if inclusive { upto(rt) <= upto(m.from) } else { upto(rt) < upto(m.from) };
+        let bound = if inclusive { "up to" } else { "before" };
+        return if fits {
+            (50, format!("for versions {bound} {}", m.from))
+        } else {
+            (-90, format!("only for versions {bound} {}", m.from))
+        };
+    }
     if m.open_ended {
         return if upto(rt) >= upto(m.from) {
             (50, format!("for {}+", m.from))
@@ -337,6 +389,11 @@ fn has_word(lower: &str, word: &str) -> bool {
     })
 }
 
+/// "All versions including 1.7.99+": the versions it names are examples,
+/// not limits.
+const EVERY_VERSION: [&str; 6] =
+    ["all versions", "all game versions", "any version", "every version", "version independent", "version-independent"];
+
 /// How well `text` fits `rt`: versions it names, and GOG/Steam mentions.
 pub fn fit(text: &str, rt: &RuntimeInfo) -> Fit {
     let lower = text.to_lowercase();
@@ -346,10 +403,14 @@ pub fn fit(text: &str, rt: &RuntimeInfo) -> Fit {
     if let Some(v) = rt.version {
         let scored: Vec<(i32, String)> =
             mentions(text, v).iter().filter(|m| relevant(m, v)).map(|m| score_mention(m, v)).collect();
+        let every = EVERY_VERSION.iter().any(|p| has_word(&lower, p));
         // "Works with A or B": any match is enough; otherwise the worst counts.
         if let Some(best) = scored.iter().filter(|(s, _)| *s > 0).max_by_key(|(s, _)| *s) {
             score += best.0;
             notes.push(format!("{} (game {v})", best.1));
+        } else if every {
+            score += 50;
+            notes.push("for every game version".into());
         } else if let Some(worst) = scored.iter().min_by_key(|(s, _)| *s) {
             score += worst.0;
             notes.push(format!("{} (game {v})", worst.1));
@@ -403,6 +464,15 @@ mod tests {
     }
 
     #[test]
+    fn and_higher_is_open_ended() {
+        // SPID: "Supports Skyrim SE 1.5.97 Supports Skyrim AE 1.6.640 and higher."
+        let rt = RuntimeInfo { version: Some(Version::new(1, 7, 104)), store: Some(Store::Steam) };
+        let f = fit("Supports Skyrim SE 1.5.97 Supports Skyrim AE 1.6.640 and higher.", &rt);
+        assert_eq!(f.verdict, Verdict::Match, "{f:?}");
+        assert_eq!(fit("For 1.6.1170 or higher", &rt).verdict, Verdict::Match);
+    }
+
+    #[test]
     fn exact_beats_older_beats_newer() {
         let exact = fit("For Skyrim 1.6.1179", &GOG);
         let older = fit("For Skyrim 1.6.1170", &GOG);
@@ -423,6 +493,30 @@ mod tests {
         assert_eq!(fit("MCM Helper (1.6.1130+)", &GOG).verdict, Verdict::Match);
         assert_eq!(fit("Steam 1.7.99+ and VR", &GOG).verdict, Verdict::Mismatch);
         assert_eq!(fit("needs 1.6.1170 and later", &GOG).verdict, Verdict::Match);
+    }
+
+    #[test]
+    fn prior_to_and_earlier_cap_the_version() {
+        // SmoothCam's FOMOD: the pre-629 build must lose to the 629+ one on 1.6.1170.
+        let rt = RuntimeInfo { version: Some(Version::new(1, 6, 1170)), store: Some(Store::Steam) };
+        let pre = fit("For use with Skyrim Anniversary Edition, versions prior to 1.6.629", &rt);
+        let post = fit("For use with Skyrim Anniversary Edition, 1.6.629+", &rt);
+        assert_eq!(pre.verdict, Verdict::Mismatch, "{pre:?}");
+        assert_eq!(post.verdict, Verdict::Match, "{post:?}");
+        assert_eq!(fit("For use with Skyrim Special Edition, 1.5.97 and earlier", &rt).verdict, Verdict::Mismatch);
+        let old = RuntimeInfo { version: Some(Version::new(1, 6, 353)), store: Some(Store::Steam) };
+        assert_eq!(fit("versions prior to 1.6.629", &old).verdict, Verdict::Match);
+        assert_eq!(fit("Works up to 1.6.1170", &rt).verdict, Verdict::Match);
+    }
+
+    #[test]
+    fn every_version_overrides_the_examples_it_names() {
+        // Grass Cache Helper NG's file description.
+        let f = fit("Compatible with SE/AE/VR/GOG all versions including 1.7.99+.", &GOG);
+        assert_eq!(f.verdict, Verdict::Match, "{f:?}");
+        assert_eq!(fit("Version independent, tested on 1.7.99", &GOG).verdict, Verdict::Match);
+        // A build named next to it that fits still counts as that build.
+        assert!(fit("all versions, built for 1.6.1179", &GOG).score > 50);
     }
 
     #[test]

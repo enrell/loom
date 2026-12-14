@@ -18,7 +18,7 @@
 #   $PREFIX/bin/loom-desktop                          the desktop app
 #   $PREFIX/share/applications/dev.loom.app.desktop   launcher entry, handles nxm://
 #   $PREFIX/share/icons/hicolor/*/apps/dev.loom.app.png
-#   $PREFIX/share/loom/                               install info + a copy of this script
+#   $PREFIX/share/loom-install/                       install info + a copy of this script
 #
 # Inside WSL the CLI is the Linux build of the same program. It reads the
 # library of the Windows Loom by default (so both see the same mods) and
@@ -54,7 +54,11 @@ done
 
 BIN="$PREFIX/bin"
 SHARE="$PREFIX/share"
-DATA="$SHARE/loom"
+# Not `share/loom`: the library is `share/Loom`, and Windows programs under
+# Wine see both names as one folder (a game's shader compiler that lowercases
+# its paths walks into the wrong one).
+DATA="$SHARE/loom-install"
+OLD_DATA="$SHARE/loom"
 DESKTOP_FILE="$SHARE/applications/$APP_ID.desktop"
 INFO="$DATA/install-info"
 PROFILE=release; [ "$DEBUG_BUILD" = 1 ] && PROFILE=debug
@@ -101,7 +105,8 @@ fi
 need git 'Install git with your package manager.'
 need cargo 'Install Rust: https://rustup.rs'
 if [ "$CLI_ONLY" = 0 ]; then
-    need npm 'Install Node.js (https://nodejs.org or your package manager), or pass --cli-only.'
+    # bun when it is there (much faster), npm otherwise.
+    if have bun; then JS=bun; else JS=npm; need npm 'Install bun (https://bun.sh) or Node.js, or pass --cli-only.'; fi
     if have pkg-config; then
         missing=()
         for lib in webkit2gtk-4.1 javascriptcoregtk-4.1 libsoup-3.0 gtk+-3.0; do
@@ -156,26 +161,36 @@ VERSION="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$REPO/apps/desktop/src-
 # The published Linux build, when there is one for this version: no compiler
 # needed. Otherwise build it here.
 step 'Getting the loom CLI'
-mkdir -p "$PREFIX/share/loom"
+mkdir -p "$DATA"
+DOWNLOADED=0
 if [ "$FORCE" = 0 ] && [ "$DEBUG_BUILD" = 0 ] && have curl &&
     curl -fsSL "https://github.com/enrell/loom/releases/download/v${VERSION}/loom-linux-x86_64" \
-        -o "$PREFIX/share/loom/loom.download" 2>/dev/null && [ -s "$PREFIX/share/loom/loom.download" ]; then
+        -o "$DATA/loom.download" 2>/dev/null && [ -s "$DATA/loom.download" ]; then
     note "downloaded the Linux build of Loom $VERSION"
-    install -m 755 "$PREFIX/share/loom/loom.download" "$PREFIX/share/loom/loom-linux"
+    install -m 755 "$DATA/loom.download" "$DATA/loom-linux"
+    DOWNLOADED=1
 else
     (cd "$REPO" && cargo build -p loom-cli "${cargo_profile[@]}")
 fi
 
 if [ "$CLI_ONLY" = 0 ]; then
     desktop="$REPO/apps/desktop"
-    if [ ! -f "$desktop/node_modules/.package-lock.json" ] ||
-        [ "$desktop/package-lock.json" -nt "$desktop/node_modules/.package-lock.json" ]; then
-        step 'Installing desktop app dependencies (npm ci)'
-        (cd "$desktop" && npm ci)
-    fi
-    step 'Building desktop app (tauri build --no-bundle)'
     tauri_args=(tauri build --no-bundle); [ "$DEBUG_BUILD" = 1 ] && tauri_args+=(--debug)
-    (cd "$desktop" && npx "${tauri_args[@]}")
+    if [ "$JS" = bun ]; then
+        step 'Installing desktop app dependencies (bun install)'
+        (cd "$desktop" && bun install)
+        step 'Building desktop app (tauri build --no-bundle)'
+        # tauri.conf.json runs `npm run build` first; run it with bun instead.
+        (cd "$desktop" && bunx "${tauri_args[@]}" -c '{"build":{"beforeBuildCommand":"bun run build"}}')
+    else
+        if [ ! -f "$desktop/node_modules/.package-lock.json" ] ||
+            [ "$desktop/package-lock.json" -nt "$desktop/node_modules/.package-lock.json" ]; then
+            step 'Installing desktop app dependencies (npm ci)'
+            (cd "$desktop" && npm ci)
+        fi
+        step 'Building desktop app (tauri build --no-bundle)'
+        (cd "$desktop" && npx "${tauri_args[@]}")
+    fi
 fi
 
 # ---------------------------------------------------------------- install
@@ -188,17 +203,25 @@ put() {
     [ -f "$1" ] || die "build output missing: $1"
     install -m 755 "$1" "$2.new" && mv -f "$2.new" "$2"
 }
-# The CLI itself: the published build when there was one, the local build
-# otherwise.
-if [ -f "$DATA/loom-linux" ]; then
+# The CLI itself: the published build when one was downloaded just now, the
+# local build otherwise. A loom-linux left by an earlier install is stale.
+if [ "$DOWNLOADED" = 1 ]; then
     put "$DATA/loom-linux" "$BIN/loom"
 else
+    rm -f "$DATA/loom-linux" "$DATA/loom.download"
     put "$(target_dir "$REPO")/loom" "$BIN/loom"
 fi
 if [ "$CLI_ONLY" = 0 ]; then
     put "$(target_dir "$REPO/apps/desktop/src-tauri")/loom-desktop" "$BIN/loom-desktop"
 fi
 [ "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" = "$DATA" ] || install -m 755 "${BASH_SOURCE[0]}" "$DATA/install.sh"
+
+# An install from before keeps its data in share/loom; it moved (see DATA).
+if [ -d "$OLD_DATA" ] && [ "$OLD_DATA" != "$DATA" ]; then
+    rm -f "$OLD_DATA/install-info" "$OLD_DATA/install.sh" "$OLD_DATA/loom-linux" "$OLD_DATA/loom.download"
+    [ -f "$OLD_DATA/nxm-previous" ] && mv -f "$OLD_DATA/nxm-previous" "$DATA/nxm-previous"
+    rmdir "$OLD_DATA" 2>/dev/null || note "left $OLD_DATA in place: it holds files this script did not put there"
+fi
 
 cat >"$INFO" <<EOF
 version=$VERSION
@@ -234,7 +257,7 @@ fi
 
 if [ -n "$WINDOWS_LIB" ]; then
     step "Using the Windows library ($WINDOWS_LIB)"
-    if [ ! -f "$DATA/loom-linux" ]; then
+    if [ "$DOWNLOADED" = 0 ]; then
         put "$(target_dir "$REPO")/loom" "$DATA/loom-linux"
     fi
     cat >"$BIN/loom.new" <<EOF

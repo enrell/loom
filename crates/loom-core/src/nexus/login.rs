@@ -377,6 +377,20 @@ fn find_browser() -> Option<PathBuf> {
     if let Some(p) = explicit_browser() {
         return Some(p);
     }
+    if crate::library::native_linux() {
+        // Chromium-based browsers speak the same DevTools protocol.
+        const LINUX: &[&str] = &[
+            "chromium",
+            "google-chrome-stable",
+            "google-chrome",
+            "brave",
+            "brave-browser",
+            "microsoft-edge-stable",
+            "vivaldi-stable",
+        ];
+        let path = std::env::var_os("PATH")?;
+        return LINUX.iter().find_map(|name| std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file()));
+    }
     let roots = [std::env::var_os("PROGRAMFILES"), std::env::var_os("PROGRAMFILES(X86)")]
         .into_iter()
         .flatten()

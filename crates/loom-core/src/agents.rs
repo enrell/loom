@@ -34,6 +34,8 @@ const SKILL_FILES: &[(&str, &str)] = &[
     ("references/doctor.md", include_str!("../assets/skill/references/doctor.md")),
     ("references/plugins.md", include_str!("../assets/skill/references/plugins.md")),
     ("references/tools.md", include_str!("../assets/skill/references/tools.md")),
+    ("references/lod.md", include_str!("../assets/skill/references/lod.md")),
+    ("references/crashes.md", include_str!("../assets/skill/references/crashes.md")),
     ("references/cli.md", include_str!("../assets/skill/references/cli.md")),
     ("references/fomod.md", include_str!("../assets/skill/references/fomod.md")),
     ("references/big-installs.md", include_str!("../assets/skill/references/big-installs.md")),
@@ -43,6 +45,14 @@ const SKILL_FILES: &[(&str, &str)] = &[
 /// The files that only a WSL agent gets.
 const WSL_SKILL_FILES: &[(&str, &str)] = &[("references/wsl.md", include_str!("../assets/skill/references/wsl.md"))];
 
+/// The rules for Loom running natively on Linux (games under Proton). They
+/// replace the `{{WSL}}` mark there.
+const LINUX_RULES: &str = include_str!("../assets/skill/linux.md");
+
+/// The files that only an agent on Linux gets.
+const LINUX_SKILL_FILES: &[(&str, &str)] =
+    &[("references/linux.md", include_str!("../assets/skill/references/linux.md"))];
+
 /// Writes the skill folder into `dir` (replacing what was there) and returns
 /// `SKILL.md`'s path. Inside WSL the skill says so: the paths, the programs
 /// and what needs the Windows side are different there.
@@ -50,17 +60,30 @@ fn write_skill(dir: &Path, wsl: bool) -> Result<PathBuf> {
     if dir.is_dir() {
         std::fs::remove_dir_all(dir).ctx(|| format!("replacing {}", dir.display()))?;
     }
-    let text = if wsl { SKILL.replace("{{WSL}}", WSL_RULES) } else { SKILL.replace("{{WSL}}", "") };
+    let linux = !wsl && crate::library::native_linux();
+    let rules = if wsl {
+        WSL_RULES
+    } else if linux {
+        LINUX_RULES
+    } else {
+        ""
+    };
+    let text = SKILL.replace("{{WSL}}", rules);
     for (rel, body) in SKILL_FILES {
         let body = if *rel == "SKILL.md" { text.as_str() } else { *body };
         let p = dir.join(rel);
         fsx::write_atomic(&p, body.as_bytes()).ctx(|| format!("writing {}", p.display()))?;
     }
-    if wsl {
-        for (rel, body) in WSL_SKILL_FILES {
-            let p = dir.join(rel);
-            fsx::write_atomic(&p, body.as_bytes()).ctx(|| format!("writing {}", p.display()))?;
-        }
+    let extra: &[(&str, &str)] = if wsl {
+        WSL_SKILL_FILES
+    } else if linux {
+        LINUX_SKILL_FILES
+    } else {
+        &[]
+    };
+    for (rel, body) in extra {
+        let p = dir.join(rel);
+        fsx::write_atomic(&p, body.as_bytes()).ctx(|| format!("writing {}", p.display()))?;
     }
     Ok(dir.join("SKILL.md"))
 }

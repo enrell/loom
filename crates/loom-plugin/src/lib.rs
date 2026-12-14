@@ -325,6 +325,55 @@ pub struct ToolSpec {
     /// plugins) or any game (tools plugins).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub games: Vec<String>,
+    /// Also offered next to the game's executables when the app starts the
+    /// game (tools that need the modded game around them, like LOOT).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub launcher: bool,
+    /// The tool reads files in ways the hook cannot redirect, so it only sees
+    /// the mods in a mounted view (WinFsp).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_mount: bool,
+    /// The tool refuses to run from inside the game folder (DynDOLOD). An
+    /// archive that holds nothing but it is installed into Loom's programs
+    /// folder (`C:\Loom\tools` on Windows) instead of becoming a mod.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside_game: bool,
+    /// A folder next to the executable where the tool writes its results
+    /// instead of the game (DynDOLOD's `DynDOLOD_Output`). After a run Loom
+    /// moves them, or unpacks the zip the tool left there, into the
+    /// generated mod's data folder, replacing the previous run's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_dir: Option<String>,
+    /// Files written into the tool's `{data}` folder before it starts, when
+    /// they are not there yet (its first-run settings). `{game}` in the
+    /// content is the game folder as the tool sees it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seed: Vec<ToolSeed>,
+    /// Text replaced in files next to the tool's executable before it
+    /// starts (its own settings, e.g. which game to work on). `{game}` in
+    /// `replace` is the game folder as the tool sees it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patch: Vec<ToolPatch>,
+}
+
+/// `[[tools.patch]]`: one replacement in a file next to the executable,
+/// applied while the file still contains `find`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolPatch {
+    /// A bare file name.
+    pub file: String,
+    pub find: String,
+    pub replace: String,
+}
+
+/// `[[tools.seed]]`: a file for the tool's data folder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolSeed {
+    /// A bare file name.
+    pub file: String,
+    pub content: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,6 +482,19 @@ impl Manifest {
             }
             for s in &t.search {
                 check_template(s, &format!("{at}.search"), &mut p);
+            }
+            for seed in &t.seed {
+                if seed.file.is_empty() || seed.file.contains(['/', '\\']) || seed.file.starts_with('.') {
+                    p.push(format!("{at}: seed file {:?} must be a bare file name", seed.file));
+                }
+            }
+            for patch in &t.patch {
+                if patch.file.is_empty() || patch.file.contains(['/', '\\']) || patch.file.starts_with('.') {
+                    p.push(format!("{at}: patch file {:?} must be a bare file name", patch.file));
+                }
+                if patch.find.is_empty() {
+                    p.push(format!("{at}: patch of {:?} needs a find text", patch.file));
+                }
             }
             if let Some(h) = &t.homepage
                 && !h.starts_with("https://")

@@ -32,8 +32,9 @@ problem). Do not run long operations before they ask.
 - **Plugin load order** (Bethesda games: .esm/.esp/.esl) is separate from mod
   priority. Masters must load before the plugins that need them.
 - **Profiles** are independent mod lists for the same game.
-- Library location: `%LOCALAPPDATA%\Loom` (or `LOOM_HOME`); mods in
-  `games\<id>\mods\`, downloads in `games\<id>\downloads\`.
+- Library location: `%LOCALAPPDATA%\Loom` on Windows, `~/.local/share/Loom`
+  on Linux (or `LOOM_HOME`); mods in `games/<id>/mods/`, downloads in
+  `games/<id>/downloads/`.
 
 ## Which reference to read
 
@@ -47,6 +48,8 @@ Read the file that matches the request before acting; read several if needed.
 | fix a broken setup, missing masters, load order errors, conflicts | `references/doctor.md` |
 | add a game, find or install game support, write or validate a plugin | `references/plugins.md` |
 | run translators, xEdit, BodySlide, patchers; launch the game (SKSE) | `references/tools.md` |
+| distant LOD (xLODGen, TexGen, DynDOLOD), grass cache, cleaning masters; a tool window seems stuck | `references/lod.md` |
+| the game or a tool crashed, closes to desktop (CTD) or freezes; find out why | `references/crashes.md` |
 | use the command line instead of MCP, scripts, `--json`, settings | `references/cli.md` |
 | profiles, the overwrite folder, one-folder-per-mod games, anything else | `references/other-modifications.md` |
 
